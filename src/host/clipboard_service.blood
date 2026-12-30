@@ -21,6 +21,10 @@ pub service Clipboard {
     fn read_rich(host: HostHandle, fmt: ClipRichFormat) -> str
     fn poll_text(host: HostHandle, mut buf: [u8]) -> Option<str>
     fn poll_image_raw(host: HostHandle, home: str) -> Option<str>
+    /// Read an image for an explicit user paste into a 0600 temp file under `chat-paste` (returns path or `!too_large`).
+    fn read_paste_image(host: HostHandle, home: str) -> Option<str>
+    /// Consume newline-separated file paths dropped onto the panel, or `""` when none are queued.
+    fn read_dropped_files(host: HostHandle) -> str
     fn source(host: HostHandle) -> (str, str)
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64
     fn start_paste_secret(host: HostHandle, text: str) -> u64
@@ -149,6 +153,17 @@ pub layer Clipboard.Live: Clipboard needs { switchblade_host.DesktopHost } {
         if raw.len() == 0 { .None } else { .Some(raw) }
     }
 
+    fn read_paste_image(host: HostHandle, home: str) -> Option<str> {
+        if host.raw == 0 || home.len() == 0 { return .None }
+        let raw = HostReadOp.ReadClipboardImage.read_arg(host.raw, host_data_path(home, "chat-paste"))
+        if raw.len() == 0 { .None } else { .Some(raw) }
+    }
+
+    fn read_dropped_files(host: HostHandle) -> str {
+        if host.raw == 0 { return "" }
+        HostReadOp.DropRead.read(host.raw)
+    }
+
     fn source(host: HostHandle) -> (str, str) {
         let raw = HostReadOp.ClipboardSource.read(host.raw)
         if raw.len() == 0 { return ("", "") }
@@ -205,6 +220,8 @@ pub layer Clipboard.Demo: Clipboard {
     fn read_rich(host: HostHandle, fmt: ClipRichFormat) -> str { let _ = host; let _ = fmt; "" }
     fn poll_text(host: HostHandle, mut buf: [u8]) -> Option<str> { let _ = host; let _ = buf.len(); .None }
     fn poll_image_raw(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
+    fn read_paste_image(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
+    fn read_dropped_files(host: HostHandle) -> str { let _ = host; "" }
     fn source(host: HostHandle) -> (str, str) { let _ = host; ("", "") }
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 { let _ = host; let _ = text; let _ = cursor_back; 0 }
     fn start_paste_secret(host: HostHandle, text: str) -> u64 { let _ = host; let _ = text; 0 }

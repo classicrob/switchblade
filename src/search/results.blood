@@ -105,6 +105,7 @@ pub struct RootQueryContext {
     pub now_s: i64 = 0
     pub tz_offset_s: i64 = 0
     pub dt_target_tz_offset_s: Option<i64> = .None
+    pub locale: LocaleFormat = LocaleFormat {}
     pub platform: Platform = Platform.MacOS
     pub limit: u64 = 48
     pub panes: Vec<SettingsPane> = []
@@ -299,7 +300,7 @@ priv fn res_collect_inline_answers(
         .Some(col) => pinned_inline.push(row_from_color(col)),
         .None => ()
     }
-    match eval_datetime_with_target(query, ctx.now_s, ctx.tz_offset_s, ctx.dt_target_tz_offset_s) {
+    match eval_datetime_in(query, ctx.now_s, ctx.tz_offset_s, ctx.dt_target_tz_offset_s, ctx.locale) {
         .Some(dt) => {
             let sym = if dt.category == "Date" { "calendar" } else { "clock" }
             pinned_inline.push(row_inline(DisplayRowKind.DateTime, dt.title, dt.category, dt.copy_text, subtitle: dt.subtitle, sf_symbol: sym))
@@ -308,7 +309,7 @@ priv fn res_collect_inline_answers(
     }
     if ctx.platform is Platform.MacOS {
         if parse_calendar_root_query(query, ctx.now_s, ctx.tz_offset_s) is .Some(draft) {
-            pinned_inline.push(calendar_draft_row(draft, ctx.now_s, ctx.tz_offset_s, false))
+            pinned_inline.push(calendar_draft_row_in(draft, ctx.now_s, ctx.tz_offset_s, false, ctx.locale))
         } else if cal_trigger_len(q_low) > 0 {
             pinned_inline.push(row_inline(DisplayRowKind.CalendarCreate, "Edit Event Draft", "New Event", cal_strip_trigger(query), subtitle: "Check the title, date and time", uri_key: "calendar:create", sf_symbol: "calendar.badge.plus", prior_cb: 9825))
         }
@@ -320,9 +321,9 @@ priv fn res_collect_inline_answers(
         }
         .None => ()
     }
-    match eval_convert_with(query, rates, default_currency) {
+    match eval_convert_in(query, rates, default_currency, ctx.locale) {
         .Some(cv) => pinned_inline.push(row_inline(DisplayRowKind.Convert, cv.title, cv.category, cv.copy_text, subtitle: cv.note, answer_from: cv.subtitle, sf_symbol: "arrow.left.arrow.right")),
-        .None => if eval_convert_crypto_status(query, rates, ctx.crypto_in_flight, default_currency) is .Some((cv, code)) {
+        .None => if eval_convert_crypto_status_in(query, rates, ctx.crypto_in_flight, default_currency, ctx.locale) is .Some((cv, code)) {
             pinned_inline.push(row_inline(DisplayRowKind.Convert, cv.title, cv.category, cv.copy_text, subtitle: cv.note, answer_from: cv.subtitle, uri_key: "crypto:$code", sf_symbol: "arrow.left.arrow.right"))
         }
     }
@@ -407,7 +408,7 @@ priv fn build_root_rows_borrowed(
 
     if scope is SearchScope.Root {
         if rates_cashtag(q_trim) is .Some(coin) {
-            let cv = crypto_quote(coin, rates, ctx.now_s, ctx.crypto_in_flight)
+            let cv = crypto_quote_in(coin, rates, ctx.now_s, ctx.crypto_in_flight, ctx.locale)
             pinned_inline.push(row_inline(DisplayRowKind.Convert, cv.title, cv.category, cv.copy_text,
                 subtitle: cv.note, answer_from: cv.subtitle, uri_key: "crypto:${rates_crypto_code(coin)}", sf_symbol: "chart.line.uptrend.xyaxis"))
         }

@@ -26,6 +26,7 @@ priv fn active_ext_hotkeys(st: LauncherState) -> Vec<str> {
 priv fn app_replace_extensions(mut st: LauncherState, host: HostHandle, move fresh: ExtRegistry) needs { AppServices } {
     let before = active_ext_hotkeys(st)
     st.catalog.exts = fresh
+    app_plugin_hooks_prune(mut st, host)
     app_apply_ext_migrations(mut st)
     if !st.overlay.actions.recording() && before != active_ext_hotkeys(st) {
         let _ = app_sync_custom_hotkeys(st, host)

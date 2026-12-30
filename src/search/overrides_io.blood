@@ -184,7 +184,7 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
     ov_put_flag(mut buf, "CS", o.clip_in_search, o.clip_in_search_set, true)
     ov_put_flag(mut buf, "FS", o.files_in_search, false, true)
     ov_put_flag(mut buf, "IS", o.ignore_secrets, false, true)
-    if o.default_currency != DEFAULT_CURRENCY { buf.push_str("DC\t${o.default_currency}\n") }
+    if o.default_currency_set { buf.push_str("DC\t${o.default_currency}\n") }
     if o.emoji_skin_tone != EmojiSkinTone.Default { buf.push_str("ET\t${o.emoji_skin_tone.slug()}\n") }
     ov_put_flag(mut buf, "LP", o.link_previews, o.link_previews_set, true)
     if o.clip_retention != ClipRetention.Quarter { buf.push_str("R\t${o.clip_retention.ix()}\n") }
@@ -252,7 +252,7 @@ pub fn OverrideStore.decode_tsv(raw: str) -> OverrideStore {
                 let k = ov_field(c1, escaped)
                 if k.len() > 0 && !OverrideStore.is_pinned(o, k) { let _ = OverrideStore.toggle_pin(mut o, k) }
             }
-            "A" => if cols.len() >= 3 { OverrideStore.set_alias(mut o, ov_field(c1, escaped), ov_field(cols[2], escaped)) }
+            "A" => if cols.len() >= 3 { OverrideStore.add_alias(mut o, ov_field(c1, escaped), ov_field(cols[2], escaped)) }
             "X" => {
                 let k = ov_field(c1, escaped)
                 if k.len() > 0 { let _ = OverrideStore.hide(mut o, k) }
@@ -284,7 +284,10 @@ pub fn OverrideStore.decode_tsv(raw: str) -> OverrideStore {
             "WC" => o.window_cycling = WinHalfCycle.from_slug(std.text.lower(std.text.trim(c1)))
             "AM" => if ai_model_valid(ov_field(c1, escaped)) { o.ai_model = std.text.trim(ov_field(c1, escaped)) }
             "S" => o.screen_share_private = c1 == "1"
-            "DC" => o.default_currency = currency_from_code(ov_field(c1, escaped))
+            "DC" => if rates_normalize_fiat_code(ov_field(c1, escaped)) is .Some(code) {
+                o.default_currency = code
+                o.default_currency_set = true
+            }
             "ET" => o.emoji_skin_tone = EmojiSkinTone.from_slug(ov_field(c1, escaped)) ?? EmojiSkinTone.Default
             "HK" => o.hyperkey = HyperkeyConfig.decode(c1)
             "R" => o.clip_retention = ClipRetention.from_ix(std.num.parse_u64(c1) ?? 2)

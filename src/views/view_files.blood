@@ -19,14 +19,14 @@ priv fn file_pane_text_rect() -> ui.Rect {
     file_pane_card_rect().inset_xy(FILE_CARD_PAD_X, FILE_CARD_PAD_Y)
 }
 
-/// "Today at 2:31 PM" or "Dec 28, 2026 at 9:05 AM", in local time.
-priv fn file_pane_date(mtime_s: i64, now_s: i64, tz_offset_s: i64) -> str {
+/// "Today at 2:31 PM" or "December 28, 2026 at 9:05 AM", in local time and the reader's date order and clock.
+priv fn file_pane_date(mtime_s: i64, now_s: i64, tz_offset_s: i64, fmt: LocaleFormat) -> str {
     let local = mtime_s + tz_offset_s
     let day = dt_floor_div(local, 86400)
     let today = dt_floor_div(now_s + tz_offset_s, 86400)
     let (y, m, d) = civil_from_days(day)
-    let date = if day == today { "Today" } else if day == today - 1 { "Yesterday" } else { "${month_name(m)} $d, $y" }
-    "$date at ${dt_clock12(dt_floor_mod(local, 86400) / 60)}"
+    let date = if day == today { "Today" } else if day == today - 1 { "Yesterday" } else { locale_month_day_year(y, m, d, fmt) }
+    "$date at ${dt_clock_in(dt_floor_mod(local, 86400) / 60, fmt)}"
 }
 
 /// "0:07", "12:30" or "1:02:03".
@@ -129,7 +129,7 @@ priv fn view_emit_file_card(mut vs: LauncherViewState, fp: FilePaneState, full_c
 }
 
 /// Everything right of the divider: the card, the full name, and its facts.
-priv fn view_emit_file_pane(mut vs: LauncherViewState, fp: FilePaneState, row: DisplayRow, now_s: i64, tz_offset_s: i64, full_clip: ui.Rect) needs { TextMeasure } {
+priv fn view_emit_file_pane(mut vs: LauncherViewState, fp: FilePaneState, row: DisplayRow, now_s: i64, tz_offset_s: i64, fmt: LocaleFormat, full_clip: ui.Rect) needs { TextMeasure } {
     view_emit_file_card(mut vs, fp, full_clip)
     let y = file_pane_card_rect().bottom() + 10.0
     view_ink_text(mut vs, ui.Rect.new(SPLIT_DETAIL_X, y, SPLIT_DETAIL_W, 20.0), full_clip, view_fit_text_middle(row.title, SPLIT_DETAIL_W - 4.0, TYPE_LABEL, 2), TYPE_LABEL, 2, 0, Ink.Title, State.Rest)
@@ -143,7 +143,7 @@ priv fn view_emit_file_pane(mut vs: LauncherViewState, fp: FilePaneState, row: D
             vm_emit_clip_meta_row(mut vs, y, label, value, full_clip)
             y += 19.0
         }
-        vm_emit_clip_meta_row(mut vs, y, "Modified", file_pane_date(fp.info.mtime_s, now_s, tz_offset_s), full_clip)
+        vm_emit_clip_meta_row(mut vs, y, "Modified", file_pane_date(fp.info.mtime_s, now_s, tz_offset_s, fmt), full_clip)
         y += 19.0
     }
     if row.subtitle.len() > 0 {
@@ -163,7 +163,7 @@ priv fn view_emit_files_split(
         },
     )
     if file_pane_row(st) is .Some(i) && st.rows[i].copy_text == st.file_pane.path {
-        view_emit_file_pane(mut vs, st.file_pane, st.rows[i], now_s, st.rt.tz_offset_s, full_clip)
+        view_emit_file_pane(mut vs, st.file_pane, st.rows[i], now_s, st.rt.tz_offset_s, st.rt.locale, full_clip)
     }
 }
 
