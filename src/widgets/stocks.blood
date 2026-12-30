@@ -4,6 +4,8 @@ namespace switchblade
 
 /// Freshness window for cached live stock quotes (60 seconds).
 priv const STOCK_CACHE_TTL_S: i64 = 60
+/// Window for reusing a cached 1D/1W previous-session close on longer ranges where Yahoo omits it.
+priv const STOCK_PREV_CLOSE_TTL_S: i64 = 3_600
 priv const STOCK_RANGE_COUNT: u64 = 6
 priv const STOCK_MAX_DECIMALS: u8 = 12
 
@@ -149,7 +151,10 @@ pub struct StockQuote {
     pub currency: str = "USD"
     pub exchange: str = ""
     pub price_cents: i64 = 0
+    /// Baseline close for the selected chart range (`chartPreviousClose`), used for range delta and chart baseline.
     pub prev_close_cents: i64 = 0
+    /// Previous trading session's close (`previousClose`, or 1D `chartPreviousClose`); 0 when unknown.
+    pub session_prev_close_cents: i64 = 0
     pub day_lo_cents: i64 = 0
     pub day_hi_cents: i64 = 0
     pub w52_lo_cents: i64 = 0
@@ -290,9 +295,28 @@ priv fn stock_fmt_delta(price_c: i64, prev_c: i64, decimals: u8, ccy: str) -> (s
     ("${arrow}${pfx_sign}${amt} (${pfx_sign}${pw}.${pf_s}%)", is_up, is_down)
 }
 
+/// Map US share-class tickers (`BRK.B`, `BF.B`) to Yahoo Finance's hyphenated spelling (`BRK-B`,
+/// `BF-B`) while leaving exchange suffixes (`VOD.L`, `0005.HK`, `SAP.F`, `7203.T`, `ABRA.V`) intact.
+priv fn stock_yahoo_sym(sym_upper: str) -> str {
+    let n = sym_upper.len()
+    if n >= 3 && sym_upper.byte(n - 2) == '.' {
+        let cls = sym_upper.byte(n - 1)
+        if cls == 'A' || cls == 'B' || cls == 'C' {
+            let all_alpha = true
+            for i in 0..(n - 2) {
+                if !std.text.is_ascii_alpha(sym_upper.byte(i)) { all_alpha = false }
+            }
+            if all_alpha {
+                return "${sym_upper[0..(n - 2)]}-${sym_upper[(n - 1)..n]}"
+            }
+        }
+    }
+    sym_upper.clone()
+}
+
 /// Friendly Yahoo Finance quote URL for `sym`.
 priv fn stock_yahoo_url(sym: str) -> str {
-    "https://finance.yahoo.com/quote/$sym"
+    "https://finance.yahoo.com/quote/${stock_yahoo_sym(sym)}"
 }
 
 /// Parse TSV emitted by `host_stock_read` (`OK\t...` or `ERR\t...`) into a `StockQuote`.
@@ -347,6 +371,14 @@ priv fn stock_parse_tsv(raw: str, now_s: i64) -> Option<StockQuote> {
         }
         if ts.len() != pts.len() { ts = [] }
     }
+    let range = stock_range_from_code(rc)
+    let session_prev_c: i64 = if cols.len() >= 18 && cols[17].len() > 0 {
+        std.num.parse_i64(cols[17]) ?? 0
+    } else if range is StockRange.D1 {
+        prev_c
+    } else {
+        0
+    }
     Option<StockQuote>.Some(StockQuote {
             status: StockStatus.Ready,
             symbol: cols[1].clone(),
@@ -355,12 +387,13 @@ priv fn stock_parse_tsv(raw: str, now_s: i64) -> Option<StockQuote> {
             exchange: cols[4].clone(),
             price_cents: price_c,
             prev_close_cents: prev_c,
+            session_prev_close_cents: session_prev_c,
             day_lo_cents: lo_c,
             day_hi_cents: hi_c,
             w52_lo_cents: w52_lo,
             w52_hi_cents: w52_hi,
             volume: vol,
-            range: stock_range_from_code(rc),
+            range,
             fetched_s: now_s,
             decimals,
             gmt_offset_s,
@@ -382,7 +415,7 @@ priv fn stock_demo_quote(sym: str, range: StockRange, now_s: i64) -> StockQuote 
         }
         StockQuote {
             status: StockStatus.Ready, symbol: "AMZN", name: "Amazon.com, Inc.", currency: "USD", exchange: "NASDAQ",
-            price_cents: 26247, prev_close_cents: prev_c, day_lo_cents: 25790, day_hi_cents: 26410,
+            price_cents: 26247, prev_close_cents: prev_c, session_prev_close_cents: 25835, day_lo_cents: 25790, day_hi_cents: 26410,
             w52_lo_cents: 16632, w52_hi_cents: 26700, volume: 42840000, range, fetched_s: now_s, points: pts,
         }
     } else if sym == "NVDA" {
@@ -396,20 +429,20 @@ priv fn stock_demo_quote(sym: str, range: StockRange, now_s: i64) -> StockQuote 
         }
         StockQuote {
             status: StockStatus.Ready, symbol: "NVDA", name: "NVIDIA Corporation", currency: "USD", exchange: "NASDAQ",
-            price_cents: 14182, prev_close_cents: prev_c, day_lo_cents: 14090, day_hi_cents: 14460,
+            price_cents: 14182, prev_close_cents: prev_c, session_prev_close_cents: 14410, day_lo_cents: 14090, day_hi_cents: 14460,
             w52_lo_cents: 8662, w52_hi_cents: 15313, volume: 218400000, range, fetched_s: now_s, points: pts,
         }
     } else if sym == "AAPL" {
         StockQuote {
             status: StockStatus.Ready, symbol: "AAPL", name: "Apple Inc.", currency: "USD", exchange: "NASDAQ",
-            price_cents: 23890, prev_close_cents: 23640, day_lo_cents: 23610, day_hi_cents: 23945,
+            price_cents: 23890, prev_close_cents: 23640, session_prev_close_cents: 23640, day_lo_cents: 23610, day_hi_cents: 23945,
             w52_lo_cents: 16408, w52_hi_cents: 24480, volume: 51200000, range, fetched_s: now_s,
             points: [23640, 23690, 23720, 23685, 23760, 23810, 23790, 23850, 23910, 23870, 23890],
         }
     } else if sym == "BTC-USD" {
         StockQuote {
             status: StockStatus.Ready, symbol: "BTC-USD", name: "Bitcoin USD", currency: "USD", exchange: "CCC",
-            price_cents: 9842500, prev_close_cents: 9615000, day_lo_cents: 9590000, day_hi_cents: 9895000,
+            price_cents: 9842500, prev_close_cents: 9615000, session_prev_close_cents: 9615000, day_lo_cents: 9590000, day_hi_cents: 9895000,
             w52_lo_cents: 4912100, w52_hi_cents: 10826800, volume: 34600000000, range, fetched_s: now_s,
             points: [9620000, 9655000, 9690000, 9670000, 9740000, 9785000, 9760000, 9820000, 9875000, 9842500],
         }
@@ -511,6 +544,7 @@ priv fn app_stock_prepare_root(mut st: LauncherState, host: HostHandle, now_s: i
         let ckey = stock_cache_key(sym, want_range)
         let cached = st.live.stocks.cache.get(ckey) ?? StockQuote {}
         if cached.status is StockStatus.Ready && price_fresh(cached.fetched_s, now_s, STOCK_CACHE_TTL_S) {
+            stock_fill_session_prev(st.live.stocks, mut cached, now_s)
             st.live.stocks.quote = cached
             return ()
         }
@@ -540,11 +574,28 @@ priv fn app_stock_set_range(mut st: LauncherState, mut vs: LauncherViewState, ho
     st.dirty = true
 }
 
+/// Fill a missing previous-session close on a multi-day quote from a recent cached 1D/1W quote
+/// for the same symbol, currency, and scale (Yahoo omits `previousClose` on ranges past 5D).
+priv fn stock_fill_session_prev(stocks: StockState, mut q: StockQuote, now_s: i64) {
+    if !(q.status is StockStatus.Ready) || q.session_prev_close_cents > 0 || q.symbol.len() == 0 { return () }
+    for r in [StockRange.D1, StockRange.W1] {
+        let c = stocks.cache.get(stock_cache_key(q.symbol, r)) ?? StockQuote {}
+        if c.status is StockStatus.Ready && c.session_prev_close_cents > 0
+            && c.decimals == q.decimals && c.currency == q.currency
+            && price_fresh(c.fetched_s, now_s, STOCK_PREV_CLOSE_TTL_S) {
+            q.session_prev_close_cents = c.session_prev_close_cents
+            return ()
+        }
+    }
+}
+
 /// Apply an arriving stock quote TSV payload, cache it, and refresh Root if still viewing it.
 priv fn app_stock_apply_record(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, raw: str, now_s: i64) needs { AppServices, std.sys.Clock } {
     if raw.len() == 0 { return () }
-    if stock_parse_tsv(raw, now_s) is .Some(parsed) {
+    if stock_parse_tsv(raw, now_s) is .Some(raw_q) {
+        let parsed = raw_q
         if parsed.status is StockStatus.Ready && parsed.symbol.len() > 0 {
+            stock_fill_session_prev(st.live.stocks, mut parsed, now_s)
             st.live.stocks.cache.insert(stock_cache_key(parsed.symbol, parsed.range), parsed.clone())
         }
         if widgets_follow_stock(st.live.widgets_cfg) && parsed.symbol == st.live.widgets_cfg.price_symbol && parsed.range is StockRange.D1 {

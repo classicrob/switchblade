@@ -630,6 +630,59 @@ test "ctl CLI resolves relative paths against caller cwd before sending over the
     }
 }
 
+test "MCP switchblade_import and switchblade_screenshot resolve relative paths against caller cwd (#1025)" {
+    let posix = std.path.PathFlavor.Posix
+    let p_shot = mcp_build_ctl_request_in("switchblade_screenshot", json_parse("{\"path\":\"./out.png\"}") ?? std.json.Value.Null, posix, "/tmp/example/work", "/tmp/example") ?? ""
+    assert json_str(json_parse(p_shot) ?? std.json.Value.Null, "path") == "/tmp/example/work/out.png"
+    let p_imp = mcp_build_ctl_request_in("switchblade_import", json_parse("{\"path\":\"../snippets.json\",\"dry_run\":true,\"format\":\"json\"}") ?? std.json.Value.Null, posix, "/tmp/example/work", "/tmp/example") ?? ""
+    let p_imp_v = json_parse(p_imp) ?? std.json.Value.Null
+    assert json_str(p_imp_v, "path") == "/tmp/example/snippets.json" && json_bool(p_imp_v, "dry_run", false) && json_str(p_imp_v, "format") == "json"
+    let p_tilde = mcp_build_ctl_request_in("switchblade_import", json_parse("{\"path\":\"~/export.json\"}") ?? std.json.Value.Null, posix, "/tmp/other", "/tmp/example") ?? ""
+    assert json_str(json_parse(p_tilde) ?? std.json.Value.Null, "path") == "/tmp/example/export.json"
+    let p_abs = mcp_build_ctl_request_in("switchblade_screenshot", json_parse("{\"path\":\"/abs/out.png\"}") ?? std.json.Value.Null, posix, "/tmp/example/work", "/tmp/example") ?? ""
+    assert json_str(json_parse(p_abs) ?? std.json.Value.Null, "path") == "/abs/out.png"
+
+    let win = std.path.PathFlavor.Windows
+    let w_shot = mcp_build_ctl_request_in("switchblade_screenshot", json_parse("{\"path\":\"out.png\"}") ?? std.json.Value.Null, win, "C:\\Users\\alex\\work", "C:\\Users\\alex") ?? ""
+    assert json_str(json_parse(w_shot) ?? std.json.Value.Null, "path") == "C:\\Users\\alex\\work\\out.png"
+
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let tmp = std.os.temp_dir("/tmp", "sb_mcp_cwd")?
+        defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+        let cap = "$tmp/req.json"
+        let cwd = std.sys.Fs.resolve(".")?
+        let flavor = std.path.host_flavor()
+        let user_home = get_home_dir()
+        let iso_home = resolve_store_home("/nonexistent/user", tmp)
+        let sock = "$tmp/s.sock"
+        provide { CtlCaptureSocket(cap.clone()) } {
+            let shot_line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_screenshot\",\"arguments\":{\"path\":\"out.png\"}}}"
+            let shot_resp = mcp_handle_line(iso_home, sock, shot_line) ?? ""
+            assert shot_resp.contains("\"isError\":false")
+            let shot = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(shot, "path") == std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, "out.png"))
+
+            let blank_line = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_screenshot\",\"arguments\":{\"path\":\"   \"}}}"
+            assert (mcp_handle_line(iso_home, sock, blank_line) ?? "").contains("\"isError\":false")
+            let blank = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(blank, "path") == ""
+
+            let imp_line = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_import\",\"arguments\":{\"path\":\"snippets.json\",\"dry_run\":true}}}"
+            assert (mcp_handle_line(iso_home, sock, imp_line) ?? "").contains("\"isError\":false")
+            let imp = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(imp, "path") == std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, "snippets.json"))
+
+            if user_home.len() > 0 {
+                let tilde_line = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_import\",\"arguments\":{\"path\":\"~/snippets.json\"}}}"
+                assert (mcp_handle_line(iso_home, sock, tilde_line) ?? "").contains("\"isError\":false")
+                let tilde = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+                assert json_str(tilde, "path") == ctl_resolve_cli_path_in(flavor, "~/snippets.json", cwd, user_home)
+                assert !json_str(tilde, "path").contains("SWITCHBLADE_HOME=")
+            }
+        }
+    }
+}
+
 test "ctl run executes snippets without --allow-private while search and snippets.list still withhold them" {
     provide { std.sys.Host, std.os.Libc, AppTest } {
         let host = HostHandle { raw: 0 }

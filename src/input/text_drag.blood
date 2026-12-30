@@ -58,29 +58,35 @@ priv enum TiCharClass {
     Punct,
 }
 
-priv fn ti_char_class(b: u8) -> TiCharClass {
-    if ti_is_word_byte(b) { .Word }
-    else if std.text.is_ascii_space(b) { .Space }
+priv fn ti_char_class_at(s: str, pos: u64) -> TiCharClass {
+    let b = s.byte(pos)
+    if b < 128 {
+        if std.text.is_ascii_alnum(b) || b == '_' { return .Word }
+        return if std.text.is_ascii_space(b) { .Space } else { .Punct }
+    }
+    let c = std.text.decode_char(s, pos).c
+    if std.text.is_alphanumeric(c) { .Word }
+    else if std.text.is_whitespace(c) { .Space }
     else { .Punct }
 }
 
-/// UTF-8-safe `(start, end)` byte range of the contiguous word, whitespace, or punctuation run
-/// covering `pos`. At `s.len()`, inspects the preceding scalar so double-clicking just past the
+/// Grapheme-safe `(start, end)` byte range of the contiguous word, whitespace, or punctuation run
+/// covering `pos`. At `s.len()`, inspects the preceding cluster so double-clicking just past the
 /// end of a word selects that word.
 priv fn ti_word_bounds(s: str, pos: u64) -> (u64, u64) {
     let n = s.len()
     if n == 0 { return (0, 0) }
     let p = ti_clamp(s, pos)
     let idx = if p >= n { ti_prev_char(s, n) } else { p }
-    let cls = ti_char_class(s.byte(idx))
+    let cls = ti_char_class_at(s, idx)
     let lo = idx
     while lo > 0 {
         let prev = ti_prev_char(s, lo)
-        if ti_char_class(s.byte(prev)) != cls { break }
+        if ti_char_class_at(s, prev) != cls { break }
         lo = prev
     }
     let hi = ti_next_char(s, idx)
-    while hi < n && ti_char_class(s.byte(hi)) == cls {
+    while hi < n && ti_char_class_at(s, hi) == cls {
         hi = ti_next_char(s, hi)
     }
     (lo, hi)

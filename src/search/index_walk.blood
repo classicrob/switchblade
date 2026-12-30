@@ -186,6 +186,10 @@ priv fn idx_normalize_roots(raw_roots: Vec<str>) -> Vec<str> {
 }
 
 priv fn idx_normalize_roots_for(raw_roots: Vec<str>, win: bool) -> Vec<str> {
+    idx_normalize_roots_impl(raw_roots, win, true)
+}
+
+priv fn idx_normalize_roots_impl(raw_roots: Vec<str>, win: bool, drop_covered: bool) -> Vec<str> {
     if raw_roots.len() == 0 { return [] }
     let keys: Vec<str> = []
     let kept: Vec<str> = []
@@ -201,7 +205,7 @@ priv fn idx_normalize_roots_for(raw_roots: Vec<str>, win: bool) -> Vec<str> {
             keys.push(key)
         }
     }
-    if kept.len() <= 1 { return kept }
+    if !drop_covered || kept.len() <= 1 { return kept }
     let out: Vec<str> = []
     for i: u64 in 0..kept.len() {
         let covered = for j: u64 in 0..kept.len() {
@@ -240,7 +244,9 @@ pub fn SearchIndex.apply_delta_tsv(mut idx: SearchIndex, raw: str, home: str, cu
 pub fn SearchIndex.apply_delta_tsv_filtered(mut idx: SearchIndex, raw: str, home: str, custom_roots: Vec<str>, max_depth: u32, filter: FileIgnoreFilter) -> (bool, bool) needs { std.sys.Fs } {
     let changed = false
     let needs_full = false
-    let roots = idx_normalize_roots(custom_roots)
+    // Keep nested included roots (such as ~/Dropbox/Work or ~/pictures) so idx_match_root picks
+    // the most specific root and measures depth from it instead of from home.
+    let roots = idx_normalize_roots_impl(custom_roots, std.os.windows(), false)
     let cache = ParentDirCache {}
     let saw_upsert = false
     let has_filter = !filter.is_empty()
@@ -396,6 +402,11 @@ priv fn index_files_soa_configured(home: str, custom_roots: Vec<str>, max_depth:
     // doubles at 32K and leaves the old entry buffer resident after indexing.
     let capacity = if max_entries >= INDEX_MAX_ENTRIES { INDEX_LIVE_CAP } else { max_entries }
     let idx = idx_new_index(capacity)
+    let home_win = std.os.windows() || filter.platform.is_windows() || is_win_drive_prefix(home) || is_win_unc_path(home)
+    let home_len = path_trimmed_len_on(home, home_win)
+    if home_len > 0 && !is_path_sep_on(home.byte(home_len - 1), home_win) {
+        idx.home_lower = idx_lower(home[0..home_len].clone())
+    }
     let queue: Vec<WalkNode> = Vec.with_capacity(512)
     let roots = idx_normalize_roots(custom_roots)
     if roots.len() > 0 {

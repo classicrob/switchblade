@@ -69,9 +69,45 @@ priv fn f2p_word_start_has_byte_hi(low: str, ws_hi: u64, c: u8) -> bool {
     false
 }
 
-@budget(max_heap_allocs: 0)
 priv fn f2p_is_excluded(hidden_paths: Vec<str>, ignore_patterns: Vec<str>, platform: Platform, entry: FileEntry) -> bool {
     (hidden_paths.len() > 0 || ignore_patterns.len() > 0) && file_is_excluded(hidden_paths, ignore_patterns, entry.path, entry.kind is EntryKind.Dir, platform)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn f2p_term_matches_home(t: str, home_lower: str, win: bool) -> bool {
+    let hlen = home_lower.len()
+    if hlen == 0 || home_lower.byte(0) == '~' || t.len() < hlen { return false }
+    let pref = if win { path_starts_with_win(t, home_lower) } else { t.starts_with(home_lower) }
+    pref && (t.len() == hlen || is_path_sep_on(t.byte(hlen), win))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn f2p_has_home_term(terms: Vec<str>, home_lower: str, win: bool) -> bool {
+    for t in terms {
+        if f2p_term_matches_home(t, home_lower, win) { return true }
+    }
+    false
+}
+
+/// Rewrite query terms starting with the indexed home folder to `~` so pasted absolute paths match
+/// `FileEntry.path_lower` (which `format_dir_display` stores shortened to `~`).
+priv fn f2p_shorten_home_terms(terms: Vec<str>, home_lower: str, win: bool) -> Vec<str> {
+    let hlen = home_lower.len()
+    let out: Vec<str> = Vec.with_capacity(terms.len())
+    for t in terms {
+        if f2p_term_matches_home(t, home_lower, win) {
+            if t.len() == hlen {
+                out.push("~")
+            } else {
+                let raw_tail = t[hlen..t.len()].clone()
+                let tail = if win { win_normalize_copy_path(raw_tail) } else { raw_tail }
+                out.push("~$tail")
+            }
+        } else {
+            out.push(t.clone())
+        }
+    }
+    out
 }
 
 /// Phase 5b verified two-phase bounded FileIndex search:
@@ -106,6 +142,13 @@ priv fn search_files_two_phase_visible(
     let nt = terms.len()
     if nt == 0 || n == 0 || limit == 0 {
         return FileSearchTwoPhase { hits, stage1_survivors: 0, stage2_dp_rows: 0 }
+    }
+    if idx.home_lower.len() > 0 {
+        let win_home = platform.is_windows() || is_win_drive_prefix(idx.home_lower) || is_win_unc_path(idx.home_lower)
+        if f2p_has_home_term(terms, idx.home_lower, win_home) {
+            let mapped = f2p_shorten_home_terms(terms, idx.home_lower, win_home)
+            return search_files_two_phase_visible(idx, mapped, in_files_scope, catalog_strong_hits, limit, hidden_paths, ignore_patterns, platform)
+        }
     }
     let t_cm: Vec<u64> = Vec.with_capacity(nt)
     let t_bm: Vec<u64> = Vec.with_capacity(nt)
@@ -480,6 +523,13 @@ priv fn f2p_learned_file_hits(
     let extra: Vec<FileMatchHit> = []
     let nt = terms.len()
     if nt == 0 || idx.entries.len() == 0 { return extra }
+    if idx.home_lower.len() > 0 {
+        let win_home = platform.is_windows() || is_win_drive_prefix(idx.home_lower) || is_win_unc_path(idx.home_lower)
+        if f2p_has_home_term(terms, idx.home_lower, win_home) {
+            let mapped = f2p_shorten_home_terms(terms, idx.home_lower, win_home)
+            return f2p_learned_file_hits(idx, base_hits, mapped, in_files_scope, allow_fuzzy, usage, hidden_paths, ignore_patterns, platform)
+        }
+    }
     let t_cm: Vec<u64> = Vec.with_capacity(nt)
     let t_bm: Vec<u64> = Vec.with_capacity(nt)
     let all_cm: u64 = 0
@@ -502,12 +552,10 @@ priv fn f2p_learned_file_hits(
     }
     extra
 }
-/// Drop the final UTF-8 scalar from s without splitting multi-byte sequences.
+/// Drop the final extended grapheme cluster from `s` without splitting multi-byte or composed glyphs.
 priv fn pop_last_utf8_char(s: str) -> str {
     if s.len() == 0 { return "" }
-    let i = s.len() - 1
-    while i > 0 && (s.byte(i) & 0xc0) == 0x80 { i = i - 1 }
-    s[0..i].clone()
+    s[0..std.text.prev_grapheme(s, s.len())].clone()
 }
 
 /// True when `query` (trimmed) starts like an explicit filesystem path with no interior whitespace:

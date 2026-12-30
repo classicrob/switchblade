@@ -42,6 +42,141 @@ static inline bool sb_vcard_params_is_qp(const char *params, size_t len) {
     return false;
 }
 
+static inline bool sb_vcard_param_value(const char *params, size_t len, const char *key,
+                                        const char **val_start, const char **val_end) {
+    if (!params || len == 0u || !key) return false;
+    const char *p = params;
+    const char *end = params + len;
+    while (p < end) {
+        const char *semi = (const char *)memchr(p, ';', (size_t)(end - p));
+        const char *seg = p;
+        const char *seg_end = semi ? semi : end;
+        const char *eq = (const char *)memchr(seg, '=', (size_t)(seg_end - seg));
+        if (eq) {
+            const char *ks = seg, *ke = eq;
+            sb_trim_span(&ks, &ke, false);
+            if (sb_ascii_ieq_n(ks, (size_t)(ke - ks), key)) {
+                const char *vs = eq + 1, *ve = seg_end;
+                sb_trim_span(&vs, &ve, true);
+                *val_start = vs;
+                *val_end = ve;
+                return true;
+            }
+        }
+        p = semi ? semi + 1 : end;
+    }
+    return false;
+}
+
+typedef enum {
+    SB_VCARD_CS_UTF8 = 0,
+    SB_VCARD_CS_LATIN1,
+    SB_VCARD_CS_LATIN9,
+    SB_VCARD_CS_CP1252,
+} SbVcardCharset;
+
+static inline SbVcardCharset sb_vcard_parse_charset(const char *params, size_t len) {
+    const char *vs = NULL, *ve = NULL;
+    if (!sb_vcard_param_value(params, len, "CHARSET", &vs, &ve)) return SB_VCARD_CS_UTF8;
+    size_t n = (size_t)(ve - vs);
+    if (sb_ascii_ieq_n(vs, n, "ISO-8859-1") || sb_ascii_ieq_n(vs, n, "ISO_8859-1") ||
+        sb_ascii_ieq_n(vs, n, "ISO8859-1") || sb_ascii_ieq_n(vs, n, "LATIN1") ||
+        sb_ascii_ieq_n(vs, n, "LATIN-1") || sb_ascii_ieq_n(vs, n, "L1") ||
+        sb_ascii_ieq_n(vs, n, "CP819") || sb_ascii_ieq_n(vs, n, "IBM819")) {
+        return SB_VCARD_CS_LATIN1;
+    }
+    if (sb_ascii_ieq_n(vs, n, "ISO-8859-15") || sb_ascii_ieq_n(vs, n, "ISO_8859-15") ||
+        sb_ascii_ieq_n(vs, n, "ISO8859-15") || sb_ascii_ieq_n(vs, n, "LATIN9") ||
+        sb_ascii_ieq_n(vs, n, "LATIN-9")) {
+        return SB_VCARD_CS_LATIN9;
+    }
+    if (sb_ascii_ieq_n(vs, n, "WINDOWS-1252") || sb_ascii_ieq_n(vs, n, "CP1252") ||
+        sb_ascii_ieq_n(vs, n, "CP-1252")) {
+        return SB_VCARD_CS_CP1252;
+    }
+    return SB_VCARD_CS_UTF8;
+}
+
+static inline bool sb_is_valid_utf8(const char *s) {
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        unsigned char b = *p;
+        if (b < 0x80u) {
+            p++;
+        } else if (b >= 0xC2u && b <= 0xDFu) {
+            if ((p[1] & 0xC0u) != 0x80u) return false;
+            p += 2;
+        } else if (b >= 0xE0u && b <= 0xEFu) {
+            if ((p[1] & 0xC0u) != 0x80u || (p[2] & 0xC0u) != 0x80u) return false;
+            if ((b == 0xE0u && p[1] < 0xA0u) || (b == 0xEDu && p[1] >= 0xA0u)) return false;
+            p += 3;
+        } else if (b >= 0xF0u && b <= 0xF4u) {
+            if ((p[1] & 0xC0u) != 0x80u || (p[2] & 0xC0u) != 0x80u || (p[3] & 0xC0u) != 0x80u) return false;
+            if ((b == 0xF0u && p[1] < 0x90u) || (b == 0xF4u && p[1] >= 0x90u)) return false;
+            p += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+static inline uint32_t sb_vcard_byte_to_cp(unsigned char b, SbVcardCharset cs) {
+    static const uint16_t k_cp1252[32] = {
+        0x20ACu, 0x0081u, 0x201Au, 0x0192u, 0x201Eu, 0x2026u, 0x2020u, 0x2021u,
+        0x02C6u, 0x2030u, 0x0160u, 0x2039u, 0x0152u, 0x008Du, 0x017Du, 0x008Fu,
+        0x0090u, 0x2018u, 0x2019u, 0x201Cu, 0x201Du, 0x2022u, 0x2013u, 0x2014u,
+        0x02DCu, 0x2122u, 0x0161u, 0x203Au, 0x0153u, 0x009Du, 0x017Eu, 0x0178u,
+    };
+    if (cs == SB_VCARD_CS_CP1252 && b >= 0x80u && b <= 0x9Fu) return k_cp1252[b - 0x80u];
+    if (cs == SB_VCARD_CS_LATIN9) {
+        switch (b) {
+            case 0xA4u: return 0x20ACu;
+            case 0xA6u: return 0x0160u;
+            case 0xA8u: return 0x0161u;
+            case 0xB4u: return 0x017Du;
+            case 0xB8u: return 0x017Eu;
+            case 0xBCu: return 0x0152u;
+            case 0xBDu: return 0x0153u;
+            case 0xBEu: return 0x0178u;
+            default: break;
+        }
+    }
+    return b;
+}
+
+// Converts a single-byte vCard 2.1 field to UTF-8 in place. For non-QP lines (force == false),
+// already-valid UTF-8 is left alone so files pre-converted from CP_ACP are not double-encoded.
+static inline void sb_vcard_transcode_inplace(char *buf, size_t cap, SbVcardCharset cs, bool force) {
+    if (cs == SB_VCARD_CS_UTF8 || !buf || cap == 0u) return;
+    if (!force && sb_is_valid_utf8(buf)) return;
+    char tmp[SB_CONTACTS_FIELD_MAX];
+    size_t limit = cap < sizeof(tmp) ? cap : sizeof(tmp);
+    size_t o = 0u;
+    for (const unsigned char *p = (const unsigned char *)buf; *p; p++) {
+        char u[4];
+        size_t un = sb_utf8_encode(sb_vcard_byte_to_cp(*p, cs), u);
+        if (un == 0u) continue;
+        if (o + un >= limit) break;
+        memcpy(tmp + o, u, un);
+        o += un;
+    }
+    tmp[o] = 0;
+    memcpy(buf, tmp, o + 1u);
+}
+
+static inline int sb_vcard_omit_year(const char *params, size_t len) {
+    const char *vs = NULL, *ve = NULL;
+    if (!sb_vcard_param_value(params, len, "X-APPLE-OMIT-YEAR", &vs, &ve)) return 0;
+    if (vs == ve || (size_t)(ve - vs) > 4u) return 0;
+    int year = 0;
+    for (const char *p = vs; p < ve; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        year = year * 10 + (*p - '0');
+    }
+    return year;
+}
+
 static inline bool sb_vcard_next_line(const char **cursor, SbOut *line) {
     line->n = 0;
     line->overflow = false;
@@ -145,10 +280,11 @@ static inline void sb_vcard_unescape(const char *s, char *dst, size_t cap) {
     dst[o] = 0;
 }
 
-static inline int sb_vcard_split(const char *s, char out[][SB_CONTACTS_FIELD_MAX], int max, bool is_qp) {
+static inline int sb_vcard_split(const char *s, char out[][SB_CONTACTS_FIELD_MAX], int max,
+                                 bool is_qp, SbVcardCharset cs) {
     if (!out || max <= 0) return 0;
+    int n = 0;
     if (is_qp) {
-        int n = 0;
         const char *seg = s ? s : "";
         const char *p = seg;
         while (*p && n < max) {
@@ -163,29 +299,29 @@ static inline int sb_vcard_split(const char *s, char out[][SB_CONTACTS_FIELD_MAX
             }
         }
         if (n < max) sb_vcard_qp_decode(seg, (size_t)(p - seg), out[n++], SB_CONTACTS_FIELD_MAX);
-        return n;
-    }
-    int n = 0;
-    size_t o = 0u;
-    char *cur = out[0];
-    cur[0] = 0;
-    for (const char *p = s; p && *p; p++) {
-        if (*p == '\\' && p[1]) {
-            char c = p[1];
-            char decoded = (c == 'n' || c == 'N') ? '\n' : c;
-            if (o + 1u < SB_CONTACTS_FIELD_MAX) cur[o++] = decoded;
-            p++;
-        } else if (*p == ';') {
-            cur[o] = 0;
-            if (++n >= max) break;
-            cur = out[n];
-            o = 0u;
-            cur[0] = 0;
-        } else if (o + 1u < SB_CONTACTS_FIELD_MAX) {
-            cur[o++] = *p;
+    } else {
+        size_t o = 0u;
+        char *cur = out[0];
+        cur[0] = 0;
+        for (const char *p = s; p && *p; p++) {
+            if (*p == '\\' && p[1]) {
+                char c = p[1];
+                char decoded = (c == 'n' || c == 'N') ? '\n' : c;
+                if (o + 1u < SB_CONTACTS_FIELD_MAX) cur[o++] = decoded;
+                p++;
+            } else if (*p == ';') {
+                cur[o] = 0;
+                if (++n >= max) break;
+                cur = out[n];
+                o = 0u;
+                cur[0] = 0;
+            } else if (o + 1u < SB_CONTACTS_FIELD_MAX) {
+                cur[o++] = *p;
+            }
         }
+        if (n < max) { cur[o] = 0; n++; }
     }
-    if (n < max) { cur[o] = 0; n++; }
+    for (int i = 0; i < n; i++) sb_vcard_transcode_inplace(out[i], SB_CONTACTS_FIELD_MAX, cs, is_qp);
     return n;
 }
 
@@ -283,24 +419,27 @@ static inline void sb_vcard_parse(const char *text, const char *open_path, SbOut
         char *dot = strrchr(name, '.');
         if (dot) name = dot + 1;
 
-        bool is_qp = params ? sb_vcard_params_is_qp(params, strlen(params)) : false;
+        size_t params_len = params ? strlen(params) : 0u;
+        bool is_qp = sb_vcard_params_is_qp(params, params_len);
+        SbVcardCharset cs = sb_vcard_parse_charset(params, params_len);
         char *value = colon + 1;
         char decoded[SB_CONTACTS_FIELD_MAX];
         if (is_qp) sb_vcard_qp_decode(value, strlen(value), decoded, sizeof(decoded));
         else sb_vcard_unescape(value, decoded, sizeof(decoded));
+        sb_vcard_transcode_inplace(decoded, sizeof(decoded), cs, is_qp);
 
         if (sb_ascii_ieq(name, "FN")) {
             sb_copy_text(c->fn, sizeof(c->fn), decoded);
         } else if (sb_ascii_ieq(name, "N")) {
             char parts[5][SB_CONTACTS_FIELD_MAX];
-            int n = sb_vcard_split(value, parts, 5, is_qp);
+            int n = sb_vcard_split(value, parts, 5, is_qp, cs);
             if (n > 0) sb_copy_text(c->family, sizeof(c->family), parts[0]);
             if (n > 1) sb_copy_text(c->given, sizeof(c->given), parts[1]);
         } else if (sb_ascii_ieq(name, "NICKNAME")) {
             sb_copy_text(c->nick, sizeof(c->nick), decoded);
         } else if (sb_ascii_ieq(name, "ORG")) {
             char parts[4][SB_CONTACTS_FIELD_MAX];
-            int n = sb_vcard_split(value, parts, 4, is_qp);
+            int n = sb_vcard_split(value, parts, 4, is_qp, cs);
             if (n > 0) sb_copy_text(c->org, sizeof(c->org), parts[0]);
         } else if (sb_ascii_ieq(name, "TITLE")) {
             sb_copy_text(c->title, sizeof(c->title), decoded);
@@ -314,13 +453,16 @@ static inline void sb_vcard_parse(const char *text, const char *open_path, SbOut
             sb_add_field(c->phones, &c->n_phones, label, decoded);
         } else if (sb_ascii_ieq(name, "ADR")) {
             char parts[7][SB_CONTACTS_FIELD_MAX];
-            int n = sb_vcard_split(value, parts, 7, is_qp);
+            int n = sb_vcard_split(value, parts, 7, is_qp, cs);
             char label[64];
             sb_vcard_label(params, "address", label, sizeof(label));
-            sb_add_address(c, label, n > 2 ? parts[2] : "", n > 3 ? parts[3] : "",
+            sb_add_address(c, label, n > 0 ? parts[0] : "", n > 1 ? parts[1] : "",
+                           n > 2 ? parts[2] : "", n > 3 ? parts[3] : "",
                            n > 4 ? parts[4] : "", n > 5 ? parts[5] : "", n > 6 ? parts[6] : "");
         } else if (sb_ascii_ieq(name, "BDAY")) {
             sb_parse_birthday_text(decoded, &c->year, &c->month, &c->day);
+            int omit_year = sb_vcard_omit_year(params, params_len);
+            if (omit_year > 0 && c->year == omit_year) c->year = 0;
         }
     }
     if (in_card) sb_out_contact(out, c, open_path, cards, true);

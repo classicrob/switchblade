@@ -115,6 +115,7 @@ priv fn app_ai_start(mut st: LauncherState, mut vs: LauncherViewState, host: Hos
     st.live.ai.seq = st.live.ai.seq + 1
     let chat = ChatState.new(st.chat.gen)
     chat.run_sid = ai_run_sid(now_epoch_s().to_u64(), st.live.ai.seq)
+    if model.len() > 0 { chat.model = .Some(model.clone()) }
     let source = if input is ScriptInput.Clipboard { clip } else { sel }
     chat.ctx = ContextAttachment {
         status: AxStatus.Ready,

@@ -9,7 +9,8 @@ priv fn primary_action_for_row(row: DisplayRow, cmd_mod: bool) -> RowActionKind 
         DisplayRowKind.Calc | DisplayRowKind.Convert => if cmd_mod { RowActionKind.PasteClip } else { RowActionKind.CopyResult }
         DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Emoji => RowActionKind.CopyResult
         DisplayRowKind.Stock => if cmd_mod { RowActionKind.OpenUrl } else if row.copy_text.len() == 0 { RowActionKind.RefreshQuote } else { RowActionKind.CopyResult }
-        DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Contact => RowActionKind.Open
+        DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.SshHost | DisplayRowKind.Contact => RowActionKind.Open
+        DisplayRowKind.RecentProject => if cmd_mod { RowActionKind.RevealInFinder } else { RowActionKind.Open }
         DisplayRowKind.Quicklink | DisplayRowKind.Bookmark | DisplayRowKind.Pane => RowActionKind.OpenUrl
         DisplayRowKind.Process => if cmd_mod { RowActionKind.KillForce } else { RowActionKind.KillTerm }
         DisplayRowKind.Command => RowActionKind.RunCommand
@@ -94,11 +95,16 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
             "Swap" => ('s', MOD_CMD)
             _ => (KEY_RETURN, 0)
         }
+        ViewMode.Scratchpad => match label {
+            "Copy All" => ('c', MOD_CMD | MOD_SHIFT)
+            "Close" => (KEY_ESCAPE, 0)
+            _ => (KEY_RETURN, 0)
+        }
         ViewMode.Chat => match label {
             "Paste" => (KEY_RETURN, MOD_CMD)
             "Open in OpenCode" => ('j', MOD_CMD)
             "Open Settings" => (',', MOD_CMD)
-            "Stop" => (KEY_ESCAPE, 0)
+            "Stop" | "Dismiss" => (KEY_ESCAPE, 0)
             "Copy" => ('c', MOD_CMD | MOD_SHIFT)
             "Continue in Chat" => (KEY_TAB, 0)
             _ => (KEY_RETURN, 0)
@@ -178,9 +184,12 @@ priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherView
         ViewMode.Timers => {
             match label {
                 "Pause" | "Resume" => app_exec_timer_action(mut st, host, RowActionKind.TimerPause, 0, now_ns)
+                "Lap" => app_exec_timer_action(mut st, host, RowActionKind.TimerLap, 0, now_ns)
+                "Copy" => app_exec_timer_action(mut st, host, RowActionKind.TimerCopy, 0, now_ns)
+                "Snooze" => app_exec_timer_action(mut st, host, RowActionKind.TimerSnooze, 0, now_ns)
                 "Reset" | "Restart" => app_exec_timer_action(mut st, host, RowActionKind.TimerReset, 0, now_ns)
-                "Delete" => app_exec_timer_action(mut st, host, RowActionKind.TimerRemove, 0, now_ns)
-                "Start Timer" | "Start Preset" => app_timers_handle_key(mut st, host, KEY_RETURN, false, now_ns)
+                "Delete" | "Dismiss" => app_exec_timer_action(mut st, host, RowActionKind.TimerRemove, 0, now_ns)
+                "Start Timer" | "Set Alarm" | "Set Reminder" | "Start Stopwatch" | "Start Preset" => app_timers_handle_key(mut st, host, KEY_RETURN, false, now_ns)
                 _ => return false
             }
             return true
@@ -299,6 +308,8 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
         app_exit_paste_deck(mut st, mut vs, host, false)
     } else if emoji_draft_active(st) && hit_test_mode_back(px, py) {
         let _ = app_cancel_emoji_draft(mut st, mut vs, host)
+    } else if st.mode is ViewMode.Chat && hit_test_footer_hint(vs, px, py) is .None && app_chat_file_picker_click(mut st, host, px, py, now_ns) {
+        ()
     } else if st.mode is ViewMode.Weather && hit_test_footer_hint(vs, px, py) is .None && weather_suggest_pointer_down(mut st, host, px, py) {
         ()
     } else if weather_scene_enabled(st) && !hit_test_weather_unit_pill(px, py) && py < PANEL_H - FOOTER_H {
@@ -434,6 +445,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
             ViewMode.Plugin => app_plugin_handle_click(mut st, vs, host, px, py, now_ns)
             ViewMode.SystemMonitor => ()
             ViewMode.Translate => app_tr_handle_click(mut st, host, px, py, mods, now_ns)
+            ViewMode.Scratchpad => app_scratchpad_handle_click(mut st, px, py, mods)
             ViewMode.Weather => {
                 if hit_test_weather_unit_pill(px, py) {
                     let ur = weather_unit_pill_rect()
@@ -532,7 +544,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
 
 priv fn app_apply_glass_preset(mut st: LauncherState, host: HostHandle, g: GlassConfig) needs { AppServices } {
     st.panel.glass = g
-    save_glass_config(st.home, st.panel.glass)
+    let _ = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
     host_sync_glass(host, st.panel.glass, st.panel.glass_slots)
     app_clear_toast(mut st)
     st.dirty = true
@@ -551,10 +563,10 @@ priv fn app_sync_appearance(mut st: LauncherState, host: HostHandle) needs { Pan
 }
 
 priv fn app_persist_glass_slot(mut st: LauncherState, host: HostHandle, slot_num: u64, now_ns: u64) needs { AppServices } {
-    save_glass_slot(st.home, slot_num, st.panel.glass)
-    save_glass_config(st.home, st.panel.glass)
+    let slot_ok = save_glass_slot(st.home, st.panel.glass_slots, slot_num, st.panel.glass)
+    let cfg_ok = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
     host_sync_glass(host, st.panel.glass, st.panel.glass_slots)
-    app_set_toast(mut st, "Saved to Custom $slot_num", now_ns)
+    app_set_toast(mut st, if slot_ok && cfg_ok { "Saved to Custom $slot_num" } else { "Couldn't save Custom $slot_num" }, now_ns)
 }
 
 priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
@@ -675,6 +687,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
         HostMenuEvent.DictReady => app_dict_on_ready(mut st, mut vs, host)
         HostMenuEvent.HttpReady => app_http_on_ready(mut st, mut vs, host, now_ns)
         HostMenuEvent.FilesDropped => app_chat_handle_dropped_files(mut st, mut vs, host, Clipboard.read_dropped_files(host), now_ns)
+        HostMenuEvent.ScreenCaptureReady => app_chat_finish_screen_capture(mut st, mut vs, host, host_screen_capture_read(host), now_ns)
         HostMenuEvent.TabsReady => {
             app_apply_tabs_ready(mut st, host, host_tabs_read(host), now_epoch_s())
         }

@@ -67,6 +67,7 @@ it (see [Current limits](#current-limits)).
 | Plugin | Description | Install |
 | --- | --- | --- |
 | [No as a Service](https://github.com/matholamew/switchblade-no-as-a-service) | Get a random reason to say no. | `switchblade ext install github:matholamew/switchblade-no-as-a-service` |
+| [Unicode Symbols](https://github.com/bojanstef/switchblade-unicode) | Offline fuzzy search for all 40,510 Unicode 17.0 characters. | `switchblade ext install github:bojanstef/switchblade-unicode` |
 
 Browse more on GitHub under the [`switchblade-plugin`](https://github.com/topics/switchblade-plugin)
 topic. To share a plugin, tag your repository with `switchblade-plugin`, or
@@ -205,6 +206,27 @@ plugin.item(story.id, story.title,
 - Links are clickable only for `http://` and `https://` URLs whose scheme `open` lists. Others read as text.
 - The host keeps 32 rows and 12 tags per row, and shortens long titles, values and tags.
 - Rebuild a plugin to use the new rows. Plugins built earlier keep working as they are.
+
+### Images and copying image files
+
+`plugin.item` (`ListItem`) and `plugin.grid_item` (`GridItem`) accept an optional `image:` URL
+(CBOR key `im`). Switchblade fetches and decodes images on the host for visible rows and tiles only,
+falling back to `icon` while loading, on error, or in `--demo`.
+
+To copy or paste an image file from a URL, call `plugin.Clipboard.copy_image(url)` or
+`plugin.Clipboard.paste_image(url)` (or set `Clip.image_url`, CBOR key `im`). Both require
+`clipboard = "write"` (or `"read_write"`) and a direct user gesture. GIFs are validated and copied
+or pasted as `.gif` files so animation is preserved; PNG, JPEG, and WebP images are transcoded to
+PNG off the UI thread (on Linux, the host transcoder currently accepts PNG and GIF).
+
+- **URL policy:** Only public `https://` URLs (up to 2,048 bytes) whose host matches `[capabilities].http`
+  are allowed. Plaintext `http://`, `file://`, `data:`, userinfo, IP literals, `localhost`, and
+  local/intranet suffixes are rejected, and redirects are not followed.
+- **Limits:** Up to 4 concurrent preview fetches, 4 MiB max per preview (scaled to 512 px), 8 MiB
+  max per copied/pasted image (scaled to 2,048 px; GIF headers up to 4,096 px), and a per-plugin-keyed
+  `0600` LRU disk cache capped at 64 MiB and 512 files.
+- **Previews:** Plugin list rows and grid tiles currently show still previews; animated GIF playback
+  inside plugin grids is not yet enabled.
 
 ## Sandbox & ABI (`plugin_abi = 1`)
 

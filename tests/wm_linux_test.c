@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <xcb/xcb.h>
 
 // Minimal link stubs for os_linux_wm.c (non-headless so window_set_frame reaches IPC).
 bool gui2_linux_shell_is_headless(uint64_t host) { (void)host; return false; }
@@ -525,11 +526,169 @@ static void test_sway_ipc(void) {
     fake_sway_stop(&srv);
 }
 
+// ---- #1052: X11 wm_x11_apply syncs with a round-trip before xcb_disconnect ----
+typedef struct {
+    int      step;
+    int      send_count;
+    int      last_send_step;
+    int      sync_req_step;
+    int      sync_rep_step;
+    int      disconnect_step;
+    int      sync_mode; // 0 = ok, 1 = NULL reply, 2 = X error
+    uint32_t managed_win;
+    uint32_t next_seq;
+    uint32_t last_atom_seq;
+    xcb_atom_t seq_atom[64];
+    xcb_atom_t seq_prop[64];
+} FakeXcb;
+
+static FakeXcb g_fxcb;
+static int g_fxcb_conn_sentinel;
+static xcb_setup_t g_fxcb_setup;
+static xcb_screen_t g_fxcb_screen = { .root = 0x100u };
+
+enum {
+    FX_ATOM_CLIENT_LIST = 10,
+    FX_ATOM_STATE = 11,
+    FX_ATOM_FS = 12,
+    FX_ATOM_MAX_V = 13,
+    FX_ATOM_MAX_H = 14,
+    FX_ATOM_EXTENTS = 15,
+    FX_ATOM_MOVERESIZE = 16,
+};
+
+xcb_connection_t *xcb_connect(const char *displayname, int *screenp) {
+    (void)displayname;
+    if (screenp) *screenp = 0;
+    return (xcb_connection_t *)&g_fxcb_conn_sentinel;
+}
+int xcb_connection_has_error(xcb_connection_t *c) { (void)c; return 0; }
+const xcb_setup_t *xcb_get_setup(xcb_connection_t *c) { (void)c; return &g_fxcb_setup; }
+xcb_screen_iterator_t xcb_setup_roots_iterator(const xcb_setup_t *r) {
+    (void)r;
+    return (xcb_screen_iterator_t){ .data = &g_fxcb_screen, .rem = 1, .index = 0 };
+}
+void xcb_screen_next(xcb_screen_iterator_t *i) { if (i && i->rem > 0) i->rem--; }
+
+xcb_intern_atom_cookie_t xcb_intern_atom(xcb_connection_t *c, uint8_t only_if_exists,
+                                         uint16_t name_len, const char *name) {
+    (void)c; (void)only_if_exists;
+    uint32_t seq = ++g_fxcb.next_seq;
+    xcb_atom_t a = XCB_ATOM_NONE;
+    if (name_len == 16 && memcmp(name, "_NET_CLIENT_LIST", 16) == 0) a = FX_ATOM_CLIENT_LIST;
+    else if (name_len == 13 && memcmp(name, "_NET_WM_STATE", 13) == 0) a = FX_ATOM_STATE;
+    else if (name_len == 24 && memcmp(name, "_NET_WM_STATE_FULLSCREEN", 24) == 0) a = FX_ATOM_FS;
+    else if (name_len == 28 && memcmp(name, "_NET_WM_STATE_MAXIMIZED_VERT", 28) == 0) a = FX_ATOM_MAX_V;
+    else if (name_len == 28 && memcmp(name, "_NET_WM_STATE_MAXIMIZED_HORZ", 28) == 0) a = FX_ATOM_MAX_H;
+    else if (name_len == 18 && memcmp(name, "_NET_FRAME_EXTENTS", 18) == 0) a = FX_ATOM_EXTENTS;
+    else if (name_len == 22 && memcmp(name, "_NET_MOVERESIZE_WINDOW", 22) == 0) a = FX_ATOM_MOVERESIZE;
+    g_fxcb.seq_atom[seq & 63u] = a;
+    return (xcb_intern_atom_cookie_t){ .sequence = seq };
+}
+xcb_intern_atom_reply_t *xcb_intern_atom_reply(xcb_connection_t *c, xcb_intern_atom_cookie_t ck,
+                                               xcb_generic_error_t **e) {
+    (void)c;
+    if (e) *e = NULL;
+    xcb_intern_atom_reply_t *r = (xcb_intern_atom_reply_t *)calloc(1, sizeof(*r));
+    assert(r != NULL);
+    r->atom = g_fxcb.seq_atom[ck.sequence & 63u];
+    return r;
+}
+xcb_get_property_cookie_t xcb_get_property(xcb_connection_t *c, uint8_t del, xcb_window_t w,
+                                           xcb_atom_t prop, xcb_atom_t type, uint32_t off, uint32_t len) {
+    (void)c; (void)del; (void)w; (void)type; (void)off; (void)len;
+    uint32_t seq = ++g_fxcb.next_seq;
+    g_fxcb.seq_prop[seq & 63u] = prop;
+    return (xcb_get_property_cookie_t){ .sequence = seq };
+}
+xcb_get_property_reply_t *xcb_get_property_reply(xcb_connection_t *c, xcb_get_property_cookie_t ck,
+                                                 xcb_generic_error_t **e) {
+    (void)c;
+    if (e) *e = NULL;
+    xcb_atom_t prop = g_fxcb.seq_prop[ck.sequence & 63u];
+    if (prop == FX_ATOM_CLIENT_LIST && g_fxcb.managed_win != 0u) {
+        xcb_get_property_reply_t *r = (xcb_get_property_reply_t *)calloc(1, sizeof(*r) + sizeof(uint32_t));
+        assert(r != NULL);
+        r->format = 32;
+        r->value_len = 1;
+        memcpy(r + 1, &g_fxcb.managed_win, sizeof(uint32_t));
+        return r;
+    }
+    return NULL;
+}
+void *xcb_get_property_value(const xcb_get_property_reply_t *r) { return (void *)(r + 1); }
+int xcb_get_property_value_length(const xcb_get_property_reply_t *r) { return (int)(r->value_len * 4u); }
+
+xcb_void_cookie_t xcb_send_event(xcb_connection_t *c, uint8_t prop, xcb_window_t dest,
+                                 uint32_t mask, const char *event) {
+    (void)c; (void)prop; (void)dest; (void)mask; (void)event;
+    g_fxcb.send_count++;
+    g_fxcb.last_send_step = ++g_fxcb.step;
+    return (xcb_void_cookie_t){ .sequence = ++g_fxcb.next_seq };
+}
+int xcb_flush(xcb_connection_t *c) { (void)c; return 1; }
+xcb_get_input_focus_cookie_t xcb_get_input_focus(xcb_connection_t *c) {
+    (void)c;
+    g_fxcb.sync_req_step = ++g_fxcb.step;
+    return (xcb_get_input_focus_cookie_t){ .sequence = ++g_fxcb.next_seq };
+}
+xcb_get_input_focus_reply_t *xcb_get_input_focus_reply(xcb_connection_t *c,
+                                                       xcb_get_input_focus_cookie_t ck,
+                                                       xcb_generic_error_t **e) {
+    (void)c; (void)ck;
+    g_fxcb.sync_rep_step = ++g_fxcb.step;
+    if (g_fxcb.sync_mode == 1) { if (e) *e = NULL; return NULL; }
+    if (g_fxcb.sync_mode == 2) {
+        if (e) *e = (xcb_generic_error_t *)calloc(1, sizeof(xcb_generic_error_t));
+        return NULL;
+    }
+    if (e) *e = NULL;
+    return (xcb_get_input_focus_reply_t *)calloc(1, sizeof(xcb_get_input_focus_reply_t));
+}
+void xcb_disconnect(xcb_connection_t *c) {
+    (void)c;
+    g_fxcb.disconnect_step = ++g_fxcb.step;
+}
+
+static void test_x11_apply_syncs_before_disconnect(void) {
+    unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+    unsetenv("SWAYSOCK");
+    unsetenv("WAYLAND_DISPLAY");
+    unsetenv("XDG_SESSION_TYPE");
+    setenv("DISPLAY", ":99", 1);
+    uint64_t other_pid = (uint64_t)getpid() + 1u;
+    const uint64_t ops[] = { WM_OP_SET_FRAME, WM_OP_ENTER_FS, WM_OP_EXIT_FS };
+    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+        memset(&g_fxcb, 0, sizeof(g_fxcb));
+        g_fxcb.managed_win = 0x200u;
+        assert(switchblade_mac_window_set_frame(1u, 0x200u, other_pid, 0.0f, 0.0f, 800.0f, 1000.0f, ops[i]) == 1u);
+        assert(g_fxcb.send_count >= 1);
+        assert(g_fxcb.last_send_step < g_fxcb.sync_req_step);
+        assert(g_fxcb.sync_req_step < g_fxcb.sync_rep_step);
+        assert(g_fxcb.sync_rep_step < g_fxcb.disconnect_step);
+    }
+    // Sync failure (NULL reply or X error) fails closed instead of reporting ok.
+    for (int mode = 1; mode <= 2; mode++) {
+        memset(&g_fxcb, 0, sizeof(g_fxcb));
+        g_fxcb.managed_win = 0x200u;
+        g_fxcb.sync_mode = mode;
+        assert(switchblade_mac_window_set_frame(1u, 0x200u, other_pid, 0.0f, 0.0f, 800.0f, 1000.0f, WM_OP_ENTER_FS) == 0u);
+        assert(g_fxcb.sync_rep_step < g_fxcb.disconnect_step);
+    }
+    // Unmanaged window is never touched.
+    memset(&g_fxcb, 0, sizeof(g_fxcb));
+    g_fxcb.managed_win = 0x200u;
+    assert(switchblade_mac_window_set_frame(1u, 0x999u, other_pid, 0.0f, 0.0f, 800.0f, 1000.0f, WM_OP_ENTER_FS) == 0u);
+    assert(g_fxcb.send_count == 0 && g_fxcb.sync_req_step == 0 && g_fxcb.disconnect_step > 0);
+    unsetenv("DISPLAY");
+}
+
 int main(void) {
     test_reply_validation_unit();
     test_format_unit();
     test_legacy_and_lua_ipc();
     test_sway_ipc();
+    test_x11_apply_syncs_before_disconnect();
     printf("wm_linux_test: ok\n");
     return 0;
 }

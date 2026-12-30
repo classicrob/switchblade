@@ -574,7 +574,15 @@ static uint64_t wm_x11_apply(uint64_t wid, float x, float y, float w, float h, u
         wm_x11_send(c, root, win, a_state, op == WM_OP_ENTER_FS ? WM_STATE_ADD : WM_STATE_REMOVE, a_fs, 0, WM_SOURCE_PAGER, 0);
         ok = 1;
     }
-    xcb_flush(c);
+    if (ok) {
+        // Wait for a round-trip so the X server processes queued ClientMessages before
+        // disconnect; Xorg drops unread bytes when data and hangup arrive together.
+        xcb_generic_error_t *err = NULL;
+        xcb_get_input_focus_reply_t *sync = xcb_get_input_focus_reply(c, xcb_get_input_focus(c), &err);
+        if (!sync || err) ok = 0;
+        free(sync);
+        free(err);
+    }
     xcb_disconnect(c);
     return ok;
 }

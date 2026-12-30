@@ -8,6 +8,7 @@ pub struct HostRuntimeState {
     pub user_home: str = ""
     pub xdg_config_home: str = ""
     pub xdg_state_home: str = ""
+    pub xdg_download_dir: str = ""
     pub moz_legacy_home: bool = false
     pub custom_roots: Vec<str> = []
     pub win_env: WinEnv = WinEnv {}
@@ -118,6 +119,8 @@ pub struct OverlayState {
     pub confirm_action: Option<SystemAction> = Option<SystemAction>.None
     /// A listening-port process kill waiting for its second press, sharing `confirm_until_ns`.
     pub confirm_kill: Option<PendingPortKill> = Option<PendingPortKill>.None
+    /// Path of a `needsConfirmation` script command waiting for its second press, sharing `confirm_until_ns`.
+    pub confirm_script: Option<str> = Option<str>.None
     pub confirm_until_ns: u64 = 0
 }
 
@@ -196,6 +199,7 @@ pub struct LiveWidgetsState {
     pub speed: SpeedTest = SpeedTest {}
     pub sysmon: SysMonState = SysMonState {}
     pub translator: TranslatorState = TranslatorState {}
+    pub scratchpad: ScratchpadState = ScratchpadState {}
     pub plugin: PluginState = PluginState {}
     pub plugin_root: PluginRootState = PluginRootState {}
     pub stocks: StockState = StockState.new()
@@ -203,6 +207,8 @@ pub struct LiveWidgetsState {
     pub timers: TimersState = TimersState.new()
     pub tabs: TabsState = TabsState {}
     pub bookmarks: BookmarksState = BookmarksState {}
+    pub ssh_hosts: SshHostsState = SshHostsState {}
+    pub projects: RecentProjectsState = RecentProjectsState {}
     pub windows: WindowsState = WindowsState {}
     pub menu_items: MenuItemsState = MenuItemsState {}
     /// Window-management cycle & per-window restore memory (persists across summons).
@@ -226,6 +232,7 @@ pub struct LiveWidgetsState {
     /// AI command runs: the background paste run and the Ask AI thread a result view set aside.
     pub ai: AiRunState = AiRunState {}
     pub chat_ctx_dismissed: bool = false
+    pub chat_capture: ChatCaptureKind = ChatCaptureKind.None
     pub last_clock_s: i64 = 0
     pub widget_checked_s: i64 = 0
     pub media_attempt_s: i64 = 0

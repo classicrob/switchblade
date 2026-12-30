@@ -636,7 +636,7 @@ priv fn render_launcher(
             st.live.cam.shutter_flash > 0.0
         }
         ViewMode.Weather => {
-            render_weather_view(mut vs, st.weather, st.scenery, st.suggest, t_s, st.query, st.input.query_w, options, st.overlay.actions, st.overlay.toast, full_clip)
+            render_weather_view(mut vs, st.weather, st.scenery, st.suggest, t_s, st.query, st.input.query_w, options, st.overlay.actions, st.overlay.toast, st.rt.locale, full_clip)
             false
         }
         ViewMode.Dictionary => {
@@ -677,6 +677,10 @@ priv fn render_launcher(
         }
         ViewMode.Translate => {
             render_translator_view(mut vs, st.live.translator, st.query, st.input.query_cursor, st.input.query_anchor, st.overlay.actions.open, st.overlay.toast, full_clip)
+            false
+        }
+        ViewMode.Scratchpad => {
+            render_scratchpad_view(mut vs, st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor, st.overlay.actions.open, st.overlay.toast, full_clip)
             false
         }
         ViewMode.Uninstall => {

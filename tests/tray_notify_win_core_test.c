@@ -171,11 +171,23 @@ static void test_link_queue_oversized_overflow_and_clear(void) {
     assert(link[0] == L'\0');
 }
 
+static void test_toast_allowed(void) {
+    // #1040: matching bound host is allowed regardless of Show Tray Icon visibility.
+    assert(tray_toast_allowed(1u, 1u));
+    assert(tray_toast_allowed(42u, 42u));
+    // Unbound/shut-down, zero, or mismatched hosts are rejected.
+    assert(!tray_toast_allowed(0u, 0u));
+    assert(!tray_toast_allowed(0u, 1u));
+    assert(!tray_toast_allowed(1u, 0u));
+    assert(!tray_toast_allowed(1u, 2u));
+}
+
 int main(void) {
     test_simultaneous_notifications_preserve_fifo();
     test_notify_queue_wrap_full_rollback_and_clear();
     test_link_queue_overlapping_balloons();
     test_link_queue_oversized_overflow_and_clear();
+    test_toast_allowed();
     printf("tray_notify_win_core_test: ok\n");
     return 0;
 }

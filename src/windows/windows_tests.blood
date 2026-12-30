@@ -199,7 +199,7 @@ test "windows_mac.m uses Accessibility without Screen Recording and never logs w
         assert !m.contains("NSLog") && !m.contains("printf") && !m.contains("CGWindowListCreateImage")
     }
 }
-test "all 81 macOS command slugs are pairwise unique and the 29 window commands are in-process actions on every platform" {
+test "all macOS command slugs are pairwise unique and the 38 window commands are in-process actions on every platform" {
     let cmds = builtin_commands()
     let seen: Vec<str> = []
     for c in cmds {

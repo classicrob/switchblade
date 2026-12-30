@@ -39,6 +39,7 @@ pub struct SearchIndex {
     pub first_bytes: Vec<u8>
     pub paths: Map<str, u32> = Map.new()
     pub free_slots: Vec<u32> = []
+    pub home_lower: str = ""
 }
 
 @budget(max_heap_allocs: 0)
@@ -132,7 +133,26 @@ priv fn ascii_masks(lower: str) -> (u64, u64) {
     (m, bi)
 }
 
-/// Lowercase and NFC-normalize a search key, copying plain lowercase ASCII unchanged.
+/// Apply Unicode simple case folding (CaseFolding.txt C+S, so Greek final `ς` matches `Σ`/`σ`).
+priv fn idx_fold_unicode(s: str) -> str {
+    let n = s.len()
+    let out = std.text.Builder.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b < 128 {
+            let _ = out.push_scalar(ascii_lower_byte(b).to_u32())
+            i = i + 1
+        } else {
+            let dec = std.text.decode_char_bounded(s, i, n)
+            let _ = out.push_scalar(std.text.fold_char(dec.c))
+            i = i + (if dec.len > 0 { dec.len } else { 1 })
+        }
+    }
+    out.finish()
+}
+
+/// Case-fold and NFC-normalize a search key, copying plain lowercase ASCII unchanged.
 priv fn idx_lower(name: str) -> str {
     let has_upper = false
     let has_non_ascii = for i: u64 in 0..name.len() {
@@ -143,7 +163,7 @@ priv fn idx_lower(name: str) -> str {
     if !has_non_ascii {
         return if has_upper { std.text.ascii_lower_str(name) } else { name.clone() }
     }
-    if nfc_needs_work(name) { std.text.lower(unicode_nfc(name)) } else { std.text.lower(name) }
+    if nfc_needs_work(name) { idx_fold_unicode(unicode_nfc(name)) } else { idx_fold_unicode(name) }
 }
 
 priv fn extract_ext(name_lower: str) -> str {

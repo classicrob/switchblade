@@ -296,6 +296,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_MENU_SCHEDULE_CREATE_DONE", code: MENU_SCHEDULE_CREATE_DONE },
             AbiCode { name: "SWITCHBLADE_MENU_HTTP_READY", code: MENU_HTTP_READY },
             AbiCode { name: "SWITCHBLADE_MENU_FILES_DROPPED", code: MENU_FILES_DROPPED },
+            AbiCode { name: "SWITCHBLADE_MENU_SCREEN_CAPTURE_READY", code: MENU_SCREEN_CAPTURE_READY },
             AbiCode { name: "SWITCHBLADE_MENU_CONTACTS_READY", code: MENU_CONTACTS_READY },
             AbiCode { name: "SWITCHBLADE_MENU_APPEARANCE_CHANGED", code: MENU_APPEARANCE_CHANGED },
             AbiCode { name: "SWITCHBLADE_MENU_AUDIO_READY", code: MENU_AUDIO_READY },
@@ -358,7 +359,7 @@ test "switchblade_abi.h declares every switchblade_mac symbol the DesktopHost se
         let abi: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
         let host: str = std.sys.Fs.read_text("libs/switchblade_host/host.blood")?
         let ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert ops.len() == 183
+        assert ops.len() == 186
         for op in ops { assert abi.contains(" ${op.symbol}(") }
     }
 }
@@ -374,7 +375,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let desktop_m: str = abi_read_host_mac("desktop", true)?
         let c_ops: Vec<AbiSignature> = abi_c_signatures(abi, "switchblade_mac_")
         let blood_ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert blood_ops.len() == 183
+        assert blood_ops.len() == 186
         assert std.text.count(host, "= \"switchblade_mac_") == blood_ops.len()
         assert c_ops.len() == blood_ops.len()
         for i in 0..blood_ops.len() {
@@ -453,6 +454,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_storage_trash",
             "switchblade_mac_pick_import",
             "switchblade_mac_import_review",
+            "switchblade_mac_import_password",
         ] {
             assert abi.contains(" ${sym}(") && host.contains("\"${sym}\"") && (linux_c.contains(" ${sym}(") || linux_net_c.contains(" ${sym}("))
         }
@@ -472,6 +474,10 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let lin_bm: str = std.sys.Fs.read_text("libs/gui2/linux/bookmarks_linux.c")?
         let win_bm: str = std.sys.Fs.read_text("libs/switchblade_host/win/bookmarks_win.c")?
         assert lin_bm.contains(" switchblade_mac_firefox_bookmarks_read(") && win_bm.contains(" switchblade_mac_firefox_bookmarks_read(")
+        let lin_tools: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_scripts_tools.c")?
+        let win_stubs: str = std.sys.Fs.read_text("libs/switchblade_host/win/stubs_win.c")?
+        assert lin_tools.contains(" switchblade_mac_screen_capture(") && lin_tools.contains(" switchblade_mac_screen_capture_read(")
+        assert win_stubs.contains(" switchblade_mac_screen_capture(") && win_stubs.contains(" switchblade_mac_screen_capture_read(")
         for ui_sym in [
             "blood_ui_present_frame",
             "blood_ui_poll",
@@ -539,6 +545,7 @@ test "every Menu event code maps to its HostMenuEvent" {
     assert host_menu_event(ui.HostEvent { a: MENU_DICT_READY, ..ev }) == HostMenuEvent.DictReady
     assert host_menu_event(ui.HostEvent { a: MENU_HTTP_READY, ..ev }) == HostMenuEvent.HttpReady
     assert host_menu_event(ui.HostEvent { a: MENU_FILES_DROPPED, ..ev }) == HostMenuEvent.FilesDropped
+    assert host_menu_event(ui.HostEvent { a: MENU_SCREEN_CAPTURE_READY, ..ev }) == HostMenuEvent.ScreenCaptureReady
     assert host_menu_event(ui.HostEvent { a: MENU_TABS_READY, ..ev }) == HostMenuEvent.TabsReady
     assert host_menu_event(ui.HostEvent { a: MENU_UNINSTALL_SCAN_READY, ..ev }) == HostMenuEvent.UninstallScanReady
     assert host_menu_event(ui.HostEvent { a: MENU_UNINSTALL_DONE, ..ev }) == HostMenuEvent.UninstallDone

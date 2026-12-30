@@ -25,7 +25,7 @@ priv fn app_open_glass_settings(mut st: LauncherState, mut vs: LauncherViewState
 priv fn app_settings_step_backdrop(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
     if !st.platform.is_windows() { return () }
     st.panel.glass.backdrop = st.panel.glass.backdrop.step(forward)
-    save_glass_config(st.home, st.panel.glass)
+    let _ = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
     host_sync_glass(host, st.panel.glass, st.panel.glass_slots)
     host_haptic(host, HapticKind.Alignment)
     app_set_toast(mut st, "Backdrop · ${glass_backdrop_name(st.panel.glass.backdrop)}", now_ns)

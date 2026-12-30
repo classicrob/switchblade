@@ -14,7 +14,7 @@ pub enum DateOrder {
     Ymd,
 }
 
-/// Thousands-grouping and decimal-point convention for formatted currency and crypto amounts.
+/// Thousands-grouping and decimal-point convention for formatted currency, crypto, and math amounts.
 @derive(Copy, Eq)
 pub enum NumberStyle {
     /// `1,234.56` (default).

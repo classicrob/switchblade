@@ -334,10 +334,11 @@ test "split plugin rows blur into search without covering the detail or fading t
             if q.flags == (LAYER_OV_FROST_DOWN | ui.QUAD_FROST) { lower = true }
         }
         assert lower
-        assert vp.hit(vp.top + 1.0, 0.0) == Option<u64>.Some(0)
+        assert vp.hit(vp.top + 1.0, 0.0) is .None
+        assert vp.hit(vp.row_y(0.0, 0) + 1.0, 0.0) == Option<u64>.Some(0)
 
         // The first story is out of the hit area, but still supplies ink for the blur.
-        st.scroll_y = ROW_H + 4.0
+        st.scroll_y = vp.row_top(1) + 4.0
         st.selected = 3
         assert vp.hit(vp.top + 1.0, st.scroll_y) == Option<u64>.Some(1)
         render_launcher(mut vs, st, opts, 1_016_000_000, 1_000_000_000)

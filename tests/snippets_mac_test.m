@@ -71,6 +71,7 @@ static void fake_dispatch_after(dispatch_time_t when, dispatch_queue_t queue, di
 #define NSRunningApplication FakeRunningApp
 #define NSWorkspace FakeWorkspace
 #define IsSecureEventInputEnabled() false
+#define AXIsProcessTrusted() true
 #define mach_timebase_info(tb) fake_timebase_info(tb)
 #define mach_absolute_time() g_fake_now_ns
 #define dispatch_after(when, queue, block) fake_dispatch_after((when), (queue), (block))
@@ -80,6 +81,7 @@ static void fake_dispatch_after(dispatch_time_t when, dispatch_queue_t queue, di
 #undef dispatch_after
 #undef mach_absolute_time
 #undef mach_timebase_info
+#undef AXIsProcessTrusted
 #undef IsSecureEventInputEnabled
 #undef NSWorkspace
 #undef NSRunningApplication
@@ -95,14 +97,23 @@ void switchblade_desktop_notify_host(uint64_t host, int32_t menu_a) {
     (void)menu_a;
     g_notify_count++;
 }
+static unsigned g_expand_count = 0;
+static NSUInteger g_last_expand_len = 0;
+static uint64_t g_last_expand_back = 0;
+
 void switchblade_desktop_expand_snippet_for_pid(pid_t pid, NSUInteger count, NSString *text, uint64_t back) {
-    (void)pid; (void)count; (void)text; (void)back;
-    abort();
+    (void)pid; (void)count;
+    g_expand_count++;
+    g_last_expand_len = text.length;
+    g_last_expand_back = back;
 }
 
 static void reset_state(const char *tsv) {
     [g_deferred_blocks removeAllObjects];
     g_notify_count = 0;
+    g_expand_count = 0;
+    g_last_expand_len = 0;
+    g_last_expand_back = 0;
     g_fake_now_ns += 60uLL * NSEC_PER_SEC;
     atomic_store_explicit(&g_snip_host, 1uLL, memory_order_release);
     atomic_store_explicit(&g_snip_panel_visible, false, memory_order_release);
@@ -223,6 +234,125 @@ static void expect_chord_resets_buffer(const char *label, CGKeyCode kc, CGEventF
     }
 }
 
+static void send_ns(NSString *s) {
+    for (NSUInteger i = 0; i < s.length; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (i + 1u < s.length && CFStringIsSurrogateHighCharacter(c) &&
+            CFStringIsSurrogateLowCharacter([s characterAtIndex:i + 1u])) {
+            UniChar pair[2] = { c, [s characterAtIndex:i + 1u] };
+            send_key_u16(0, 0, pair, 2, false);
+            i++;
+        } else {
+            send_key(0, 0, c);
+        }
+    }
+}
+
+static bool match_after_pause(const char *tsv, NSString *before, uint64_t pause_s, NSString *after) {
+    reset_state(tsv);
+    send_ns(before);
+    g_fake_now_ns += pause_s * NSEC_PER_SEC;
+    send_ns(after);
+    char tpl[64];
+    return flush_match(tpl, sizeof(tpl)) > 0u;
+}
+
+static uint64_t apply_due_with_size(size_t text_len, uint64_t cursor_back) {
+    reset_state(";due\tFollow up {cursor} {clipboard}\n");
+    send_ascii(";due");
+    NSArray<dispatch_block_t> *batch = [g_deferred_blocks copy];
+    [g_deferred_blocks removeAllObjects];
+    for (dispatch_block_t b in batch) b();
+    uint8_t payload[256];
+    uint64_t taken = switchblade_mac_snippets_take(1uLL, payload, sizeof(payload));
+    assert(taken > 0uLL);
+    uint8_t *text = (uint8_t *)malloc(text_len);
+    assert(text != NULL);
+    memset(text, 'x', text_len);
+    g_expand_count = 0;
+    g_last_expand_len = 0;
+    g_last_expand_back = UINT64_MAX;
+    uint64_t ok = switchblade_mac_snippets_apply(1uLL, text, (uint64_t)text_len, cursor_back);
+    free(text);
+    return ok;
+}
+
+static void test_apply_limits_1002(void) {
+    assert(apply_due_with_size(1100u, 1024uLL) == 1uLL);
+    assert(g_expand_count == 1u && g_last_expand_len == 1100u && g_last_expand_back == 1024uLL);
+
+    // Past SNIP_CURSOR_MAX, still paste the snippet and skip stepping the caret back.
+    assert(apply_due_with_size(1100u, 1025uLL) == 1uLL);
+    assert(g_expand_count == 1u && g_last_expand_len == 1100u && g_last_expand_back == 0uLL);
+
+    // Expansions above the old 32 KiB cap up to 256 KiB clipboard + 16 KiB template paste.
+    assert(apply_due_with_size(32768u, 0uLL) == 1uLL && g_expand_count == 1u);
+    assert(apply_due_with_size(32769u, 0uLL) == 1uLL && g_expand_count == 1u);
+    assert(apply_due_with_size(SNIP_AUTOEXPAND_MAX, 0uLL) == 1uLL && g_expand_count == 1u);
+    assert(apply_due_with_size(SNIP_AUTOEXPAND_MAX + 1u, 0uLL) == 0uLL && g_expand_count == 0u);
+}
+
+static void test_unicode_boundaries_1003(void) {
+    const char *me = "me\tMy Company Ltd\n";
+    assert(match_after_pause(me, @" ", 0, @"me"));
+    assert(!match_after_pause(me, @"sa", 0, @"me"));
+    assert(!match_after_pause(me, @"m\u00ea", 0, @"me"));
+    assert(!match_after_pause(me, @"me\u0302", 0, @"me"));
+    assert(!match_after_pause(me, @"\u043f", 0, @"me"));
+    assert(!match_after_pause(me, @"\u03b1", 0, @"me"));
+    assert(!match_after_pause(me, @"\u4e2d", 0, @"me"));
+    assert(!match_after_pause(me, @"\uff21", 0, @"me"));
+    assert(!match_after_pause(me, @"\U0001D41A", 0, @"me"));
+
+    // Non-ASCII whitespace, punctuation, and emoji still count as word boundaries.
+    assert(match_after_pause(me, @"\u00ab", 0, @"me"));
+    assert(match_after_pause(me, @"\u2019", 0, @"me"));
+    assert(match_after_pause(me, @"\u00a0", 0, @"me"));
+    assert(match_after_pause(me, @"\U0001F600", 0, @"me"));
+
+    // Keywords starting with a non-ASCII letter also require a word boundary.
+    const char *ete = "\xc3\xa9t\xc3\xa9\tsummer\n";
+    assert(match_after_pause(ete, @" ", 0, @"\u00e9t\u00e9"));
+    assert(!match_after_pause(ete, @"b", 0, @"\u00e9t\u00e9"));
+
+    // Autorepeated non-ASCII letter leaves the caret inside a word.
+    reset_state(me);
+    const UniChar e_circ = 0x00EAu;
+    send_key_u16(0, 0, &e_circ, 1, true);
+    send_ascii("me");
+    char tpl[64];
+    assert(flush_match(tpl, sizeof(tpl)) == 0u);
+}
+
+static void test_idle_pause_boundary_1004(void) {
+    const char *rules = "me\tMy Company Ltd\n;sig\tBest\n";
+    assert(!match_after_pause(rules, @"sa", 4, @"me"));
+    assert(!match_after_pause(rules, @"sa", 6, @"me"));
+    assert(!match_after_pause(rules, @"m\u00ea", 6, @"me"));
+    assert(match_after_pause(rules, @"sa ", 6, @"me"));
+    assert(match_after_pause(rules, @"sa", 6, @" me"));
+    assert(match_after_pause(rules, @"sa", 6, @";sig"));
+    // Idle pause still clears a partial keyword so "m" + 6s + "e" does not expand.
+    assert(!match_after_pause(rules, @"m", 6, @"e"));
+
+    // Navigation/Return after a pause still resets the word boundary.
+    char tpl[64];
+    reset_state(rules);
+    send_ascii("sa");
+    g_fake_now_ns += 6uLL * NSEC_PER_SEC;
+    send_key((CGKeyCode)kVK_Return, 0, 0x0Du);
+    send_ascii("me");
+    assert(flush_match(tpl, sizeof(tpl)) == 2u);
+
+    // Autorepeated letter followed by an idle pause stays inside a word.
+    reset_state(rules);
+    const UniChar a = 'a';
+    send_key_u16(0, 0, &a, 1, true);
+    g_fake_now_ns += 6uLL * NSEC_PER_SEC;
+    send_ascii("me");
+    assert(flush_match(tpl, sizeof(tpl)) == 0u);
+}
+
 int main(void) {
     @autoreleasepool {
         g_deferred_blocks = [NSMutableArray array];
@@ -309,6 +439,10 @@ int main(void) {
         send_key((CGKeyCode)kVK_ANSI_3, kCGEventFlagMaskAlternate, '#');
         send_ascii("t");
         assert(flush_match(tpl, sizeof(tpl)) == 3u && strcmp(tpl, "[TAG]") == 0);
+
+        test_apply_limits_1002();
+        test_unicode_boundaries_1003();
+        test_idle_pause_boundary_1004();
 
         printf("snippets_mac_test: ok\n");
     }

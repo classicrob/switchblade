@@ -442,7 +442,10 @@ uint64_t blood_ui_present_frame(
 
 uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, uint64_t count) {
     BORROW_SHELL(s, host);
-    return s && knobs && count ? 1 : 0;
+    if (!s || !knobs || count == 0) return 0;
+    s->light_mode = (knobs[0].appearance == GlassAppearance_Light);
+    if (s->gpu) gui2_linux_gpu_set_light_bg(s->gpu, s->light_mode);
+    return 1;
 }
 
 uint64_t blood_ui_evict_icon(uint64_t host, const uint8_t *key, uint64_t key_len) {

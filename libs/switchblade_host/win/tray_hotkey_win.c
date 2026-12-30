@@ -537,6 +537,7 @@ void switchblade_win_tray_shutdown(void) {
     g_app_icon_path[0] = L'\0';
     g_app_big_sz = 0;
     g_app_sm_sz = 0;
+    g_tray_host = 0u;
     g_tray_visible = false;
     tray_notify_clear(&g_pending_balloons);
     ReleaseSRWLockExclusive(&g_tray_mu);
@@ -1036,14 +1037,16 @@ uint64_t switchblade_mac_set_app_icon(const uint8_t *slug, uint64_t len) {
 }
 
 // ---------------------------------------------------------------------------
-extern uint64_t switchblade_win_keys_set_copilot(uint64_t host, uint64_t enabled);
+extern uint64_t switchblade_win_keys_set_summon(uint64_t host, uint64_t copilot, uint32_t double_tap_mod);
 
 // The UI window owns RegisterHotKey for normal summon and custom shortcuts.
-// Windows reserves Win+Shift+F23 (the Copilot key; error 1409), so that sentinel
-// routes to the opt-in WH_KEYBOARD_LL hook in keys_win.c instead.
+// Windows reserves Win+Shift+F23 (the Copilot key; error 1409) and cannot bind bare
+// double-tap modifiers via RegisterHotKey, so those sentinels route to the opt-in
+// WH_KEYBOARD_LL hook in keys_win.c instead.
 uint64_t switchblade_mac_set_summon_keys(uint64_t host, uint64_t key_code, uint64_t mods) {
     bool copilot = sb_win_is_copilot_summon(key_code, mods);
-    return switchblade_win_keys_set_copilot(host, copilot ? 1u : 0u);
+    uint32_t dt_mod = sb_win_double_tap_target(key_code, mods);
+    return switchblade_win_keys_set_summon(host, copilot ? 1u : 0u, dt_mod);
 }
 
 // Permissions (mac TCC surface). Windows has no such grant gate for our use.
@@ -1189,7 +1192,7 @@ uint64_t switchblade_mac_ai_toast(uint64_t host, const uint8_t *text, uint64_t l
     (void)ttl_ms; // Windows owns the balloon timeout.
     if (!host || len > 160 || (len && !text)) return 0;
     AcquireSRWLockShared(&g_tray_mu);
-    bool active = g_tray_host == host && g_tray_visible;
+    bool active = tray_toast_allowed(g_tray_host, host);
     ReleaseSRWLockShared(&g_tray_mu);
     if (!active) return 0;
     wchar_t body[161] = {0};

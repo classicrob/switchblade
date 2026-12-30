@@ -310,6 +310,33 @@ test "quicklink_suggest_from_page cleans browser title suffixes and avoids keywo
     let (kw3, nm3, _, _) = quicklink_suggest_from_page("https://docs.blood-lang.org/guide", "Guide - Google Chrome", base)
     assert kw3 == "bloodlang"
     assert nm3 == "Guide"
+
+    let win_titles: Vec<str> = [
+        "Guide - Google Chrome",
+        "Guide - Microsoft Edge",
+        "Guide - Personal - Microsoft\u{200b} Edge",
+        "Guide and 8 more pages - Personal - Microsoft\u{200b} Edge",
+        "Guide and 1 more page - Work - Microsoft\u{200b} Edge",
+        "Guide - CustomProfile - Microsoft\u{200b} Edge",
+        "Guide - Personal - Microsoft Edge",
+        "Guide and 3 more pages - Microsoft Edge",
+        "Guide \u{2014} Mozilla Firefox",
+        "Guide \u{2014} Mozilla Firefox Private Browsing",
+        "Guide - Mozilla Firefox",
+        "Guide - Opera",
+    ]
+    for t in win_titles {
+        let (_, name, _, _) = quicklink_suggest_from_page("https://example.com/guide", t, base)
+        assert name == "Guide"
+    }
+    let (_, yt, _, _) = quicklink_suggest_from_page(
+        "https://example.com/v",
+        "Demo - YouTube and 8 more pages - Personal - Microsoft\u{200b} Edge",
+        base,
+    )
+    assert yt == "Demo - YouTube"
+    let (_, plain_dash, _, _) = quicklink_suggest_from_page("https://example.com/guide", "Guide - Chapter 1", base)
+    assert plain_dash == "Guide - Chapter 1"
 }
 
 test "QuicklinkEditorState handles inline field cycling, typing, backspace, and page prefill" {

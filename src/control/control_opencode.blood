@@ -31,7 +31,7 @@ priv fn ctl_apply_opencode_url(
         || ((act == "set" || act.len() == 0) && has_url && (url_in.len() == 0 || url_in == "reset" || url_in == "default"))
     if is_reset {
         ov.opencode_url = ""
-        if !host_write_config_text(home, "overrides.tsv", OverrideStore.encode_tsv(ov)) {
+        if !try_save_override_store(home, ov) {
             return (false, false, ctl_err_json("failed to persist overrides"))
         }
         return (true, true, ctl_opencode_url_reply(ov.opencode_url))
@@ -41,7 +41,7 @@ priv fn ctl_apply_opencode_url(
         if opencode_url_has_userinfo(url_in) { return (false, false, ctl_err_json("invalid OpenCode URL: credentials in URL are rejected; use opencode-password")) }
         let norm = normalize_opencode_url(url_in) ?? return (false, false, ctl_err_json("invalid OpenCode URL: expected http:// or https:// host"))
         ov.opencode_url = if norm == OPENCODE_DEFAULT_URL { "" } else { norm }
-        if !host_write_config_text(home, "overrides.tsv", OverrideStore.encode_tsv(ov)) {
+        if !try_save_override_store(home, ov) {
             return (false, false, ctl_err_json("failed to persist overrides"))
         }
         return (true, true, ctl_opencode_url_reply(ov.opencode_url))

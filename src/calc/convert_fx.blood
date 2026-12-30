@@ -4,8 +4,9 @@ namespace switchblade
 /// Input currency symbols (lowercase, longest-first where prefixes could overlap) mapped to their
 /// canonical lowercase ISO code. Single source of truth for prefix, suffix, target parsing, and
 /// fiat rate prefetching.
-priv const CONV_CURRENCY_SYMBOLS: [(str, str); 8] = [
+priv const CONV_CURRENCY_SYMBOLS: [(str, str); 9] = [
     ("r$", "brl"),
+    ("rp", "idr"),
     ("$", "usd"),
     ("€", "eur"),
     ("£", "gbp"),
@@ -17,9 +18,15 @@ priv const CONV_CURRENCY_SYMBOLS: [(str, str); 8] = [
 
 @budget(max_heap_allocs: 0)
 priv fn conv_symbol_matches(s: str, at: u64, sym: str) -> bool {
-    if at + sym.len() > s.len() { return false }
+    let end = at + sym.len()
+    if end > s.len() { return false }
     for i: u64 in 0..sym.len() {
         if std.text.ascii_lower(s.byte(at + i)) != sym.byte(i) { return false }
+    }
+    // Letter-only symbols like `Rp` must not match inside longer words (`xrp`, `warp`, `rpm`).
+    if std.text.is_ascii_alpha(sym.byte(sym.len() - 1)) {
+        if at > 0 && std.text.is_ascii_alpha(s.byte(at - 1)) { return false }
+        if end < s.len() && std.text.is_ascii_alpha(s.byte(end)) { return false }
     }
     true
 }
@@ -126,6 +133,28 @@ priv fn conv_parse_money_number(lower: str, at: u64, shorthand_only: bool) -> Op
     if !is_finite_f64(mag) { return .None }
     let value = if negative { -mag } else { mag }
     .Some(ConvNumber { value, end })
+}
+
+/// Parse a prefix-symbol currency amount at `at` in `lower`, accepting an optional leading `+`/`-`
+/// before the symbol (`-$50`, `-€50`, `-Rp16,000`) as well as after it (`$-50`), while rejecting
+/// double signs such as `-$-50`.
+priv fn conv_parse_prefix_money(lower: str, at: u64) -> Option<(str, ConvNumber)> {
+    let i = at
+    let has_sign = false
+    let negative = false
+    if i < lower.len() && (lower.byte(i) == '-' || lower.byte(i) == '+') {
+        has_sign = true
+        negative = lower.byte(i) == '-'
+        i = i + 1
+    }
+    let (code, sym_end) = conv_currency_symbol_at(lower, i) ?? return .None
+    let num_at = skip_spaces(lower, sym_end)
+    if has_sign && num_at < lower.len() && (lower.byte(num_at) == '-' || lower.byte(num_at) == '+') {
+        return .None
+    }
+    let num = conv_parse_money_number(lower, num_at, false) ?? return .None
+    let value = if negative { -num.value } else { num.value }
+    .Some((code, ConvNumber { value, end: num.end }))
 }
 
 /// Parse a shorthand amount (`10k`, `2 million`, `10_000`) at `at` only when immediately followed

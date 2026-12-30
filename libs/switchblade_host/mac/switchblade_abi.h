@@ -173,6 +173,8 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_MENU_HTTP_READY 414
 // One or more file URLs were dropped onto the panel; drain via switchblade_mac_drop_read.
 #define SWITCHBLADE_MENU_FILES_DROPPED 415
+// Async Ask AI screen capture finished; read via switchblade_mac_screen_capture_read.
+#define SWITCHBLADE_MENU_SCREEN_CAPTURE_READY 416
 
 // HostEvent.a codes on a Tick event (SWITCHBLADE_EV_TICK == 1u).
 #define SWITCHBLADE_TICK_CAMERA_FRAME 2
@@ -306,6 +308,9 @@ uint64_t switchblade_mac_ocr_worker(const uint8_t *path, uint64_t path_len, uint
 uint64_t switchblade_mac_ocr_drain(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_screen_ocr(uint64_t host);
 uint64_t switchblade_mac_screen_ocr_read(uint64_t host, uint8_t *buf, uint64_t cap);
+// Async screen capture to a private 0600 PNG in dir (mode: 0 = region, 1 = active window).
+uint64_t switchblade_mac_screen_capture(uint64_t host, uint64_t mode, const uint8_t *dir, uint64_t dir_len);
+uint64_t switchblade_mac_screen_capture_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_screenshots_search(uint64_t host, uint64_t seq, const uint8_t *query, uint64_t query_len);
 uint64_t switchblade_mac_screenshots_read(uint64_t host, uint8_t *buf, uint64_t cap);
 
@@ -466,7 +471,8 @@ uint64_t switchblade_mac_windows_read(uint64_t host, uint8_t *buf, uint64_t cap)
 uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pid, uint64_t op);
 // Storage: a scan supersedes its predecessor, and an empty path cancels it.
 uint64_t switchblade_mac_import_review(uint64_t host, const uint8_t *text, uint64_t len, uint64_t ready, uint64_t skipped, uint64_t expanding);
-uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len);
+int64_t  switchblade_mac_import_password(uint64_t host, uint64_t retry, uint8_t *buf, uint64_t cap);
+uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len, uint64_t refresh);
 uint64_t switchblade_mac_storage_trash(uint64_t host, const uint8_t *bytes, uint64_t len);
 uint64_t switchblade_mac_storage_read(uint64_t host, uint8_t *buf, uint64_t cap);
 // Clean App Uninstaller: scan removable .app + allowlisted ~/Library data and move checked items to Trash.

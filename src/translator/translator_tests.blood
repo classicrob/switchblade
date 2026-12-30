@@ -735,3 +735,43 @@ test "Translate preserves two separate Markdown code blocks around prose" {
         }
     }
 }
+
+test "Translate moves and deletes by word on Windows Ctrl and by line on macOS Command" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let win = test_launcher(ViewMode.Root, true)
+        win.platform = Platform.Windows
+        win.visible = true
+        app_enter_mode(mut win, mut vs, host, ViewMode.Translate)
+        app_set_query_plain(mut win, "one two three")
+        app_refresh_results(mut win, mut vs, host)
+        app_handle_key(mut win, mut vs, host, KEY_LEFT, MOD_CMD, 100)
+        assert win.input.query_cursor == 8
+        app_handle_key(mut win, mut vs, host, KEY_RIGHT, MOD_CMD, 110)
+        assert win.input.query_cursor == 13
+        app_handle_key(mut win, mut vs, host, KEY_LEFT, MOD_CMD | MOD_SHIFT, 120)
+        assert win.input.query_cursor == 8 && win.input.query_anchor == 13
+        app_set_query_plain(mut win, "first line\none two three")
+        app_refresh_results(mut win, mut vs, host)
+        app_handle_key(mut win, mut vs, host, KEY_BACKSPACE, MOD_CMD, 200)
+        assert win.query == "first line\none two "
+        app_handle_key(mut win, mut vs, host, KEY_HOME, 0, 210)
+        assert win.input.query_cursor == 11
+        app_handle_key(mut win, mut vs, host, KEY_RIGHT, MOD_CMD, 220)
+        assert win.input.query_cursor == 14
+
+        let mac = test_launcher(ViewMode.Root, true)
+        mac.platform = Platform.MacOS
+        mac.visible = true
+        app_enter_mode(mut mac, mut vs, host, ViewMode.Translate)
+        app_set_query_plain(mut mac, "first line\none two three")
+        app_refresh_results(mut mac, mut vs, host)
+        app_handle_key(mut mac, mut vs, host, KEY_LEFT, MOD_CMD, 300)
+        assert mac.input.query_cursor == 11
+        app_handle_key(mut mac, mut vs, host, KEY_RIGHT, MOD_CMD, 310)
+        assert mac.input.query_cursor == 24
+        app_handle_key(mut mac, mut vs, host, KEY_BACKSPACE, MOD_CMD, 320)
+        assert mac.query == "first line\n"
+    }
+}

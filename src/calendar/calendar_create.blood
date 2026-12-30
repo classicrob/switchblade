@@ -199,13 +199,20 @@ priv fn cal_borrow_meridiem(left: str, right: str, end: i64) -> Option<i64> {
     .Some(if same < end { same } else { (same + 720) % 1440 })
 }
 
-/// A hyphenated range in one word ("14:00-15:30", "1pm-2pm", "1-2pm") as (start, end) minutes.
+/// A hyphen or en-dash range in one word ("14:00-15:30", "1pm–2pm", "1-2pm") as (start, end) minutes.
 priv fn cal_range_word(w: str) -> Option<(i64, i64)> {
     if w.len() < 3 { return .None }
-    let dash = for i: u64 in 1..(w.len() - 1) { if w.byte(i) == '-' { break i } } else { 0 }
-    if dash == 0 { return .None }
+    let en = "–"
+    let (dash, sep_len): (u64, u64) = match std.text.find_sub_in(w, 0, w.len(), "-") {
+        .Some(i) => (i, 1),
+        .None => match std.text.find_sub_in(w, 0, w.len(), en) {
+            .Some(i) => (i, en.len()),
+            .None => return .None,
+        },
+    }
+    if dash == 0 || dash + sep_len >= w.len() { return .None }
     let left = w[0..dash].clone()
-    let right = w[(dash + 1)..w.len()].clone()
+    let right = w[(dash + sep_len)..w.len()].clone()
     let end = cal_clock_word(right) ?? return .None
     if cal_borrow_meridiem(left, right, end) is .Some(b) { return .Some((b, end)) }
     let start = cal_clock_word(left) ?? return .None
@@ -225,19 +232,24 @@ pub enum CalTime {
     Hit { start: i64, dur: i64, n: u64 },
 }
 
+/// Resolve a parsed `(start, end)` minute-of-day range. Midnight (`0`) at the end of a range
+/// starting after midnight closes that day (`1440`), while `midnight to midnight` stays `Bad`.
+priv fn cal_range_hit(start: i64, end: i64, n: u64) -> CalTime {
+    let end_min = if end == 0 && start > 0 { 1440 } else { end }
+    if end_min <= start { CalTime.Bad } else { CalTime.Hit { start, dur: end_min - start, n } }
+}
+
 /// The time expression at word `idx`: a clock, a one-word range, or "<clock> to <clock>".
 priv fn cal_time_at(lows: Vec<str>, idx: u64) -> CalTime {
     if idx + 1 < lows.len() {
         if cal_meridiem_word(lows[idx + 1]) is .Some(mer) {
             if cal_range_word("${lows[idx]}$mer") is .Some((start, end)) {
-                if end <= start { return CalTime.Bad }
-                return CalTime.Hit { start, dur: end - start, n: 2 }
+                return cal_range_hit(start, end, 2)
             }
         }
     }
     if cal_range_word(lows[idx]) is .Some((start, end)) {
-        if end <= start { return CalTime.Bad }
-        return CalTime.Hit { start, dur: end - start, n: 1 }
+        return cal_range_hit(start, end, 1)
     }
     let (c1, n1) = match cal_clock_at(lows, idx) {
         .Some(hit) => hit,
@@ -245,8 +257,7 @@ priv fn cal_time_at(lows: Vec<str>, idx: u64) -> CalTime {
             if idx + 2 < lows.len() && cal_is_range_sep(lows[idx + 1]) {
                 if cal_clock_at(lows, idx + 2) is .Some((c2, n2)) {
                     if cal_borrow_meridiem(lows[idx], lows[idx + 1 + n2], c2) is .Some(start) {
-                        if c2 <= start { return CalTime.Bad }
-                        return CalTime.Hit { start, dur: c2 - start, n: 2 + n2 }
+                        return cal_range_hit(start, c2, 2 + n2)
                     }
                 }
             }
@@ -257,8 +268,7 @@ priv fn cal_time_at(lows: Vec<str>, idx: u64) -> CalTime {
     if sep + 1 < lows.len() && cal_is_range_sep(lows[sep]) {
         if cal_clock_at(lows, sep + 1) is .Some((c2, n2)) {
             let start = if n1 == 1 { cal_borrow_meridiem(lows[idx], lows[sep + n2], c2) ?? c1 } else { c1 }
-            if c2 <= start { return CalTime.Bad }
-            return CalTime.Hit { start, dur: c2 - start, n: n1 + 1 + n2 }
+            return cal_range_hit(start, c2, n1 + 1 + n2)
         }
     }
     CalTime.Hit { start: c1, dur: 0, n: n1 }
@@ -648,27 +658,27 @@ pub fn CalendarDraft.repeat_label(d: CalendarDraft) -> str {
 }
 
 /// Compact human summary for a draft row ("Tomorrow · 1:00 PM – 2:00 PM (1h)").
-pub fn CalendarDraft.summary(d: CalendarDraft, today_z: i64, fmt: LocaleFormat) -> str {
+pub fn CalendarDraft.summary(d: CalendarDraft, today_z: i64, fmt: LocaleFormat, end_shift_min: i64) -> str {
     let day_z = days_from_civil(d.year, d.month, d.day)
     let head = if d.recurrence is CalendarRecurrence.None { sched_day_header(day_z, today_z, fmt) } else { d.repeat_label() }
     if d.all_day {
         "${head} · All Day"
     } else {
         let start_min = d.hour.to_i64() * 60 + d.minute.to_i64()
-        let end_min = start_min + d.duration_min.to_i64()
+        let end_min = start_min + d.duration_min.to_i64() + end_shift_min
         "${head} · ${dt_clock_in(start_min, fmt)} – ${dt_clock_in(end_min, fmt)} (${cal_fmt_dur(d.duration_min)})"
     }
 }
 
 /// Build the Root inline-answer row for a parsed natural-language event.
 priv fn calendar_draft_row(d: CalendarDraft, now_s: i64, tz_offset_s: i64, staged: bool) -> DisplayRow {
-    calendar_draft_row_in(d, now_s, tz_offset_s, staged, LocaleFormat {})
+    calendar_draft_row_in(d, now_s, tz_offset_s, staged, LocaleFormat {}, 0)
 }
 
-priv fn calendar_draft_row_in(d: CalendarDraft, now_s: i64, tz_offset_s: i64, staged: bool, fmt: LocaleFormat) -> DisplayRow {
+priv fn calendar_draft_row_in(d: CalendarDraft, now_s: i64, tz_offset_s: i64, staged: bool, fmt: LocaleFormat, end_shift_min: i64) -> DisplayRow {
     let today_z = sched_local_day(now_s, tz_offset_s)
     let title = d.title.clone()
-    let summary = CalendarDraft.summary(d, today_z, fmt)
+    let summary = CalendarDraft.summary(d, today_z, fmt, end_shift_min)
     let copy_text = "${title} (${summary})"
     DisplayRow {
         kind: DisplayRowKind.CalendarCreate,

@@ -88,10 +88,13 @@ test "stock demo fixtures cover AMZN, NVDA, AAPL, BTC-USD across ranges and hit-
     assert amzn.status is StockStatus.Ready && amzn.points.len() >= 10
     let amzn_1y = stock_demo_quote("AMZN", StockRange.Y1, 1000)
     assert amzn_1y.range == StockRange.Y1 && amzn_1y.prev_close_cents < amzn.prev_close_cents
+    assert amzn_1y.session_prev_close_cents == amzn.session_prev_close_cents && amzn_1y.session_prev_close_cents == 25835
     let row = stock_build_root_row(amzn, "AMZN")
     assert row.kind is DisplayRowKind.Stock
     assert row.title == "$262.47" && row.copy_text == "$262.47"
     assert row.url == "https://finance.yahoo.com/quote/AMZN"
+    assert stock_yahoo_url("BRK.B") == "https://finance.yahoo.com/quote/BRK-B"
+    assert stock_yahoo_url("VOD.L") == "https://finance.yahoo.com/quote/VOD.L"
     let r2 = stock_range_pill_rect(2)
     assert hit_test_stock_range_pill(r2.x + r2.w * 0.5, r2.y + r2.h * 0.5) == Option<StockRange>.Some(StockRange.M1)
 }

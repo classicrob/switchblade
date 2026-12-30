@@ -404,3 +404,33 @@ test "holding Ctrl+Backspace/Cmd+Backspace past empty search never deletes saved
         }
     }
 }
+
+test "snippet auto-expand toast reports oversized refusals and suppresses trimmed notice when unapplied" {
+    assert SNIPPET_AUTOEXPAND_MAX_MAC == CLIP_MAX_BYTES + 16_384
+    assert SNIPPET_AUTOEXPAND_MAX_WIN == 16_384
+    assert snippet_auto_expand_max_bytes(Platform.MacOS) == SNIPPET_AUTOEXPAND_MAX_MAC
+    assert snippet_auto_expand_max_bytes(Platform.Windows) == SNIPPET_AUTOEXPAND_MAX_WIN
+
+    // Applied expansions only toast when the clipboard was trimmed.
+    assert snippet_auto_expand_toast(Platform.MacOS, true, 100, false) == ""
+    assert snippet_auto_expand_toast(Platform.MacOS, true, CLIP_MAX_BYTES + 10, true) == "Clipboard trimmed to 256 KB"
+
+    // Refused for size shows a visible message instead of the trimmed-clipboard toast.
+    assert snippet_auto_expand_toast(Platform.MacOS, false, SNIPPET_AUTOEXPAND_MAX_MAC + 1, false) == "Snippet too long to auto-expand"
+    assert snippet_auto_expand_toast(Platform.MacOS, false, SNIPPET_AUTOEXPAND_MAX_MAC + 1, true) == "Snippet too long to auto-expand"
+    assert snippet_auto_expand_toast(Platform.Windows, false, SNIPPET_AUTOEXPAND_MAX_WIN + 1, true) == "Snippet too long to auto-expand"
+
+    // Refused within the size limit (e.g. focus changed) stays quiet, even if the clipboard was trimmed.
+    assert snippet_auto_expand_toast(Platform.MacOS, false, SNIPPET_AUTOEXPAND_MAX_MAC, true) == ""
+    assert snippet_auto_expand_toast(Platform.Windows, false, SNIPPET_AUTOEXPAND_MAX_WIN, false) == ""
+
+    // Built-in ;due with a 1,013-byte clipboard has cursor_back 1025 and fits within the macOS cap.
+    let due = for s in SnippetStore.demo().items { if s.keyword == ";due" { break s.content.clone() } } else { "" }
+    assert due.len() > 0
+    let exp = snippet_expand_with_cursor(due, SnippetExpandContext {
+        now_s: 1_795_608_000,
+        tz_offset_s: 0,
+        clipboard: clip_test_repeat_ascii(1013),
+    })
+    assert exp.cursor_back == 1025 && exp.text.len() <= SNIPPET_AUTOEXPAND_MAX_MAC
+}

@@ -403,15 +403,17 @@ priv fn win_quarter_rect(vis: ui.Rect, cmd: WinCommand, gap: f32) -> ui.Rect {
     ui.Rect { x, y, w, h }
 }
 
-/// Grow/shrink symmetrically by delta, keeping the center and clamping to the visible bounds and a
-/// WIN_MIN_FRAC floor.
+/// Grow/shrink symmetrically by delta, keeping the center. Clamps into bounds while keeping a
+/// WIN_MIN_FRAC floor of vis that never inflates a window already smaller than that floor.
 @budget(max_heap_allocs: 0)
-priv fn win_resize(cur: ui.Rect, vis: ui.Rect, delta: f32) -> ui.Rect {
-    let w = std.num.clamp(cur.w + delta, vis.w * WIN_MIN_FRAC, vis.w)
-    let h = std.num.clamp(cur.h + delta, vis.h * WIN_MIN_FRAC, vis.h)
+priv fn win_resize(cur: ui.Rect, vis: ui.Rect, bounds: ui.Rect, delta: f32) -> ui.Rect {
+    let min_w = std.num.min(cur.w, vis.w * WIN_MIN_FRAC)
+    let min_h = std.num.min(cur.h, vis.h * WIN_MIN_FRAC)
+    let w = std.num.clamp(cur.w + delta, min_w, bounds.w)
+    let h = std.num.clamp(cur.h + delta, min_h, bounds.h)
     let x = cur.x + (cur.w - w) * 0.5
     let y = cur.y + (cur.h - h) * 0.5
-    win_clamp_into(ui.Rect { x, y, w, h }, vis)
+    win_clamp_into(ui.Rect { x, y, w, h }, bounds)
 }
 
 /// Nudge by (dx, dy), clamped to the visible bounds.
@@ -461,6 +463,7 @@ pub struct WindowLayoutState {
     pub last_cmd: Option<WinCommand> = .None
     pub cycle_stage: u64 = 0
     pub last_expected: ui.Rect = ui.Rect.zero()
+    pub last_before: ui.Rect = ui.Rect.zero()
     pub last_applied_ns: u64 = 0
     pub groups: Vec<WinLayoutGroup> = []
     pub next_group_gen: u64 = 1
@@ -568,9 +571,10 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
         .Some(t) => (t.pid, t.wid, t.frame, t.fullscreen, t.resizable)
         .None => (0, 0, ui.Rect.zero(), false, true)
     }
-    let cur_frame: ui.Rect = if layout.last_pid == target_pid && layout.last_wid == target_wid
+    let in_settle = layout.last_pid == target_pid && layout.last_wid == target_wid
         && now_ns < layout.last_applied_ns + WIN_ASYNC_SETTLE_NS
-        && layout.last_expected.w > 0.0 {
+        && layout.last_expected.w > 0.0
+    let cur_frame: ui.Rect = if in_settle {
         layout.last_expected
     } else if target_fullscreen {
         let di = win_display_index_for(geom.displays, target_frame)
@@ -612,11 +616,13 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
     let cur_idx = win_display_index_for(geom.displays, cur_frame)
     let cur_scale = win_units_scale(geom.displays[cur_idx], physical)
     let tol = win_pt_as_units(WIN_CYCLE_TOL_PT, cur_scale)
+    let snap_tol = win_pt_as_units(WIN_PAIR_VERIFY_TOL_PT, cur_scale)
     let same_repeat = layout.last_cmd is .Some(last) && last == cmd
         && layout.last_pid == target_pid && layout.last_wid == target_wid
     let cycle = cmd.cycles_halves()
+    let max_span = if cmd is WinCommand.TopHalf | WinCommand.BottomHalf { layout.last_before.h } else { layout.last_before.w }
     let stage: u64 = if cycle && (opts.half_cycle is WinHalfCycle.Sizes)
-        && same_repeat && win_rects_close(cur_frame, layout.last_expected, tol) {
+        && same_repeat && win_on_half_slot(cur_frame, layout.last_expected, cmd, tol, snap_tol, true, max_span) {
         (layout.cycle_stage + 1) % 3
     } else {
         0
@@ -633,7 +639,7 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
         }
         let cur_half = if target_resizable { raw_half } else { win_clamp_fixed(raw_half, cur_frame.w, cur_frame.h, vis) }
         let rep_here = same_repeat && win_rects_close(layout.last_expected, cur_half, tol)
-        if win_on_half_slot(cur_frame, cur_half, cmd, tol, rep_here) {
+        if win_on_half_slot(cur_frame, cur_half, cmd, tol, snap_tol, rep_here, 0.0) {
             win_half_next_display_slot(geom.displays, cur_idx, cmd)
         } else {
             (cur_idx, cmd)
@@ -686,14 +692,15 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
         }
         WinCommand.MakeLarger | WinCommand.MakeSmaller => if target_resizable {
             let step = win_pt_as_units(WIN_RESIZE_STEP_PT, cur_scale)
-            win_resize(cur_frame, vis, if cmd is WinCommand.MakeLarger { step } else { -step })
+            let span = win_span_bounds(geom.displays, cur_idx, cur_frame)
+            win_resize(cur_frame, vis, span, if cmd is WinCommand.MakeLarger { step } else { -step })
         } else {
             cur_frame
         }
-        WinCommand.MoveUp => win_nudge(cur_frame, vis, 0.0, -win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale))
-        WinCommand.MoveDown => win_nudge(cur_frame, vis, 0.0, win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale))
-        WinCommand.MoveLeft => win_nudge(cur_frame, vis, -win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale), 0.0)
-        WinCommand.MoveRight => win_nudge(cur_frame, vis, win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale), 0.0)
+        WinCommand.MoveUp => win_nudge(cur_frame, win_span_bounds(geom.displays, cur_idx, cur_frame), 0.0, -win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale))
+        WinCommand.MoveDown => win_nudge(cur_frame, win_span_bounds(geom.displays, cur_idx, cur_frame), 0.0, win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale))
+        WinCommand.MoveLeft => win_nudge(cur_frame, win_span_bounds(geom.displays, cur_idx, cur_frame), -win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale), 0.0)
+        WinCommand.MoveRight => win_nudge(cur_frame, win_span_bounds(geom.displays, cur_idx, cur_frame), win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale), 0.0)
         WinCommand.MoveToLeftEdge | WinCommand.MoveToRightEdge
             | WinCommand.MoveToTopEdge | WinCommand.MoveToBottomEdge => win_move_to_edge(cur_frame, vis, cmd, gap_eff)
         WinCommand.NextDisplay | WinCommand.PreviousDisplay =>
@@ -703,6 +710,9 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
     }
     let keeps_span = cmd is WinCommand.Center | WinCommand.MoveToLeftEdge | WinCommand.MoveToRightEdge
         | WinCommand.MoveToTopEdge | WinCommand.MoveToBottomEdge
+        | WinCommand.MoveUp | WinCommand.MoveDown | WinCommand.MoveLeft | WinCommand.MoveRight
+        | WinCommand.MakeLarger | WinCommand.MakeSmaller
+        | WinCommand.MaximizeWidth | WinCommand.MaximizeHeight
     let clamp_bounds = if keeps_span {
         win_span_bounds(geom.displays, target_idx, rect)
     } else {
@@ -721,6 +731,7 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
     layout.last_wid = target_wid
     layout.last_cmd = Option<WinCommand>.Some(cmd)
     layout.cycle_stage = stage
+    if !in_settle || !same_repeat { layout.last_before = cur_frame }
     layout.last_expected = clamped
     layout.last_applied_ns = now_ns
     WinPlan.SetFrame { rect: clamped, label: cmd.title() }

@@ -283,7 +283,7 @@ static SocrCapStatus socr_run_tool(SocrTool t, const char *png_path, char *err, 
     return SOCR_ERR;
 }
 
-static SocrCapStatus socr_capture_region(const char *png_path, char *err, size_t err_sz) {
+static SocrCapStatus socr_capture_region_for(const char *png_path, const char *label, char *err, size_t err_sz) {
     const char *wl = getenv("WAYLAND_DISPLAY");
     const char *st = getenv("XDG_SESSION_TYPE");
     const char *x11 = getenv("DISPLAY");
@@ -291,7 +291,7 @@ static SocrCapStatus socr_capture_region(const char *png_path, char *err, size_t
     bool is_wl = (wl && wl[0]) || (st && strcmp(st, "wayland") == 0);
     bool is_x11 = !is_wl && x11 && x11[0];
     if (!is_wl && !is_x11) {
-        snprintf(err, err_sz, "Screen OCR needs an active Wayland or X11 display");
+        snprintf(err, err_sz, "%s needs an active Wayland or X11 display", label[0] == 's' ? "Screen capture" : label);
         return SOCR_ERR;
     }
     bool is_kde = de && strcasestr(de, "KDE") != NULL;
@@ -314,10 +314,10 @@ static SocrCapStatus socr_capture_region(const char *png_path, char *err, size_t
         if (rc != SOCR_ERR) return rc;
     }
     if (!tried) {
-        if (is_x11) snprintf(err, err_sz, "Install maim, scrot, or flameshot for Screen OCR");
-        else if (is_kde) snprintf(err, err_sz, "Install spectacle or flameshot for Screen OCR");
-        else if (is_gnome) snprintf(err, err_sz, "Install gnome-screenshot or flameshot for Screen OCR");
-        else snprintf(err, err_sz, "Install grim and slurp (or spectacle/gnome-screenshot) for Screen OCR");
+        if (is_x11) snprintf(err, err_sz, "Install maim, scrot, or flameshot for %s", label);
+        else if (is_kde) snprintf(err, err_sz, "Install spectacle or flameshot for %s", label);
+        else if (is_gnome) snprintf(err, err_sz, "Install gnome-screenshot or flameshot for %s", label);
+        else snprintf(err, err_sz, "Install grim and slurp (or spectacle/gnome-screenshot) for %s", label);
     }
     return SOCR_ERR;
 }
@@ -344,7 +344,7 @@ static void *screen_ocr_thread(void *arg) {
     snprintf(png_path, sizeof(png_path), "%s/crop.png", tmp_dir);
 
     char err[256] = { 0 };
-    SocrCapStatus cap_rc = socr_capture_region(png_path, err, sizeof(err));
+    SocrCapStatus cap_rc = socr_capture_region_for(png_path, "Screen OCR", err, sizeof(err));
     if (cap_rc != SOCR_OK) {
         unlink(png_path);
         rmdir(tmp_dir);
@@ -387,6 +387,17 @@ uint64_t switchblade_mac_screen_ocr_read(uint64_t host, uint8_t *b, uint64_t c) 
     g_socr_len = 0;
     pthread_mutex_unlock(&g_socr_mu);
     return (uint64_t)n;
+}
+
+#include "os_linux_capture.h"
+
+uint64_t switchblade_mac_screen_capture(uint64_t host, uint64_t mode, const uint8_t *dir, uint64_t dir_len) {
+    return scap_start(host, mode, dir, dir_len);
+}
+
+uint64_t switchblade_mac_screen_capture_read(uint64_t host, uint8_t *b, uint64_t c) {
+    (void)host;
+    return scap_read(b, c);
 }
 
 // ============================================================================

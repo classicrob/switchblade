@@ -255,11 +255,15 @@ priv fn view_emit_row_symbol_tile(mut vs: LauncherViewState, tile: ui.Rect, t: R
 /// its width follows the name the view records in `vs.scope_pill_w`, so draw and `hit_test_scope_pill` read one rect.
 priv const SCOPE_PILL_RECT: ui.Rect = ui.Rect { x: HEADER_INSET_X, y: HEADER_PILL_Y, w: 0.0, h: HEADER_PILL_H }
 
+/// Width of Root's scope pill for `name`, capped so long titles never crush the search input.
+priv fn scope_pill_width(name: str) -> f32 needs { TextMeasure } {
+    std.num.min(view_text_w(name, TYPE_LABEL, 1) + 38.0, 220.0)
+}
+
 /// Root's scope pill at the head of the search row (an active Quicklink, the Files scope). Caps width
 /// so a long tab-derived Quicklink name never crushes the search input, and records width for click-to-exit.
 priv fn view_emit_scope_pill(mut vs: LauncherViewState, symbol: str, name: str, clip: ui.Rect) -> f32 needs { TextMeasure } {
-    let nw = view_text_w(name, TYPE_LABEL, 1)
-    let pill_w = std.num.min(nw + 38.0, 220.0)
+    let pill_w = scope_pill_width(name)
     vs.scope_pill_w = pill_w
     let pill = SCOPE_PILL_RECT.with_w(pill_w)
     let hov = view_track_hover(mut vs, pill)

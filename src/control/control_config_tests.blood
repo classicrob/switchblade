@@ -681,7 +681,7 @@ test "live ctl config summon_hotkey rolls back on failed save so retry persists 
             assert load_override_store(home).summon_hotkey == SummonHotkey.OptSpace
 
             // Rollback genuinely re-registers the previous chord: if the old chord is refused, registered flips false.
-            provide { Store.FailConfigWrites, Input.SummonCmdOnly } {
+            provide { Store.FailConfigWrites, Input.Stub(InputStubConfig { summon: InputSummonPolicy.OnlyChord { keycode: KEYCODE_SPACE, mods: MOD_CMD } }) } {
                 let fail_cmd = ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("summon_hotkey", "\"ctrl+space\""), 30)
                 assert !ctl_response_is_ok(fail_cmd) && fail_cmd.contains("failed to persist overrides")
             }
