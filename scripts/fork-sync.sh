@@ -14,6 +14,7 @@
 #   fork-sync.sh push      push dev, the feature and rob to the fork (never forced)
 #   fork-sync.sh rollback  put the newest backup back
 set -euo pipefail
+shopt -s nullglob
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 FEATURE=feat/files-preview-pane
@@ -169,7 +170,10 @@ health() {
   rm -f "$BACKUPS/pending"
   say "installed $(field version <<<"$now") ($(field channel <<<"$now")): $now_clips clips, $hotkey bound"
   # Keep every official build and the three newest fork builds.
-  ls -1dt "$BACKUPS"/Switchblade.fork-*.app 2>/dev/null | tail -n +4 | while IFS= read -r old; do rm -rf "$old"; done
+  # Names carry the date, so they sort oldest first. Having none to prune is normal, not a failure.
+  local forks=("$BACKUPS"/Switchblade.fork-*.app) i
+  for ((i = 0; i < ${#forks[@]} - 3; i++)); do rm -rf "${forks[$i]}"; done
+  return 0
 }
 
 install() {
@@ -205,8 +209,10 @@ install() {
 }
 
 rollback() {
-  local last; last="$(ls -1dt "$BACKUPS"/Switchblade.*.app 2>/dev/null | head -1)"
-  [ -n "$last" ] || die "no backup to restore"
+  # The newest fork build if there is one, else the newest official app.
+  local all=("$BACKUPS"/Switchblade.official-*.app "$BACKUPS"/Switchblade.fork-*.app) last=""
+  [ "${#all[@]}" = 0 ] || last="${all[${#all[@]} - 1]}"
+  [ -e "$last" ] || die "no backup to restore"
   restore "$last"
 }
 
