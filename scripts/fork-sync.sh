@@ -8,7 +8,9 @@
 #   fork-sync.sh check     exit 0 when current, 10 when upstream has new commits
 #   fork-sync.sh merge     merge upstream into the feature and that into rob; exit 3 leaves conflicts to resolve
 #   fork-sync.sh verify    build, then the full suite in shards; exit 1 on any failure not in fork-known-failures.txt
-#   fork-sync.sh install   back up the installed app, swap in the build, check it, roll back if unhealthy
+#   fork-sync.sh install   back up the installed app, swap in the build, check it, roll back if unhealthy;
+#                          exit 4 waits for a permission click, 5 would change signer and needs --signer-change
+#   fork-sync.sh health    finish an install that exited 4
 #   fork-sync.sh push      push dev, the feature and rob to the fork (never forced)
 #   fork-sync.sh rollback  put the newest backup back
 set -euo pipefail
@@ -121,50 +123,85 @@ verify() {
   say "verified $(git rev-parse --short HEAD)"
 }
 
-running() { "$APP/Contents/MacOS/switchblade" ctl status 2>/dev/null || true; }
+# Everything that talks to the app is time-limited: a macOS permission prompt freezes it until someone clicks.
+running() { perl -e 'alarm shift; exec @ARGV' 3 "$APP/Contents/MacOS/switchblade" ctl status 2>/dev/null || true; }
 field() { sed -E "s/.*\"$1\":\"?([^,\"}]*).*/\1/"; }
+gone() { local i; for i in $(seq "$1"); do pgrep -qx switchblade || return 0; sleep 0.1; done; return 1; }
 stop_app() {
-  "$APP/Contents/MacOS/switchblade" ctl quit >/dev/null 2>&1 || true
-  for _ in $(seq 50); do pgrep -qx switchblade || return 0; sleep 0.1; done
-  die "Switchblade is still running; not replacing it"
+  pgrep -qx switchblade || return 0
+  perl -e 'alarm shift; exec @ARGV' 5 "$APP/Contents/MacOS/switchblade" ctl quit >/dev/null 2>&1 || true
+  gone 50 && return 0
+  # Frozen before it loaded anything, so there is nothing to lose. An app that answers is never killed.
+  [ -z "$(running)" ] || die "Switchblade answered but did not quit; not replacing it"
+  pkill -x switchblade || true; gone 20 && return 0
+  pkill -9 -x switchblade || true; gone 20 || die "Switchblade is still running; not replacing it"
 }
+# 0 healthy, 1 not running, 2 running but frozen (a permission prompt is waiting on this Mac's screen).
 start_app() {
   open -g -a "$APP" --args --background
-  for _ in $(seq 150); do [[ "$(running)" == *'"running":true'* ]] && return 0; sleep 0.2; done
-  return 1
+  local end=$((SECONDS + 40))
+  while [ "$SECONDS" -lt "$end" ]; do [[ "$(running)" == *'"running":true'* ]] && return 0; sleep 0.5; done
+  if pgrep -qx switchblade; then return 2; else return 1; fi
 }
 restore() {
-  stop_app; rm -rf "$APP"; ditto "$1" "$APP"; start_app || die "restored $1 but it did not start"
+  stop_app; rm -rf "$APP"; ditto "$1" "$APP"
+  local rc=0; start_app || rc=$?
+  [ "$rc" != 1 ] || die "restored $1 but it did not start"
   say "restored $(basename "$1")"
+  [ "$rc" = 0 ] || say "it is waiting for someone to click Allow on this Mac's screen"
+}
+
+# Compares the running app with what install recorded. 0 healthy, 4 waiting for a permission click, 1 rolled back.
+health() {
+  [ -f "$BACKUPS/pending" ] || die "no install is waiting to be checked"
+  local dest clips hotkey now now_clips
+  { IFS= read -r dest; IFS= read -r clips; IFS= read -r hotkey; } <"$BACKUPS/pending"
+  now="$(running)"
+  if [ -z "$now" ]; then
+    if pgrep -qx switchblade; then say "still waiting for someone to click Allow on this Mac's screen"; return 4; fi
+    restore "$dest"; die "the new build is not running"
+  fi
+  now_clips="$(field clipboard_count <<<"$now")"
+  if [ "${now_clips:-0}" -lt "$clips" ]; then restore "$dest"; die "clipboard history went from $clips to ${now_clips:-0}"; fi
+  if [ "$(field summon_hotkey_bound <<<"$now")" != true ] || [ "$(field summon_hotkey <<<"$now")" != "$hotkey" ]; then
+    restore "$dest"; die "the $hotkey shortcut did not bind"
+  fi
+  rm -f "$BACKUPS/pending"
+  say "installed $(field version <<<"$now") ($(field channel <<<"$now")): $now_clips clips, $hotkey bound"
+  # Keep every official build and the three newest fork builds.
+  ls -1dt "$BACKUPS"/Switchblade.fork-*.app 2>/dev/null | tail -n +4 | while IFS= read -r old; do rm -rf "$old"; done
 }
 
 install() {
-  local new="$ROOT/.build/Switchblade.app" before after clips now_clips hotkey ver dest sig
+  local new="$ROOT/.build/Switchblade.app" share="$HOME/.local/share/switchblade" before clips hotkey ver dest sig rc=0
   codesign --verify --deep --strict "$new" || die "build is not validly signed"
+  sig="$(codesign -dv "$APP" 2>&1)" || die "cannot read the installed app's signature"
+  # macOS ties folder access to the signer. Changing signer drops it, even after a rollback, and the
+  # launcher stays frozen until someone clicks Allow. That needs a person at the Mac.
+  if [[ "$sig" == *TeamIdentifier=5NZ4Q7NXJ4* && "${1:-}" != --signer-change ]]; then
+    say "the official app is installed; switching to the fork needs someone at this Mac to click Allow (install --signer-change)"; return 5
+  fi
   before="$(running)"
   [[ "$before" != *'"visible":true'* ]] || die "the launcher is open on screen; try again later"
-  clips="$(field clipboard_count <<<"$before")"; hotkey="$(field summon_hotkey <<<"$before")"
+  # clipboard.tsv is a header line and one line per clip.
+  clips=$(($(wc -l <"$share/clipboard.tsv") - 1))
+  hotkey=cmd+space; [ -z "$before" ] || hotkey="$(field summon_hotkey <<<"$before")"
   ver="$(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString)"
   # Never write over a backup: the official app may be the only copy of that version.
-  sig="$(codesign -dv "$APP" 2>&1)" || die "cannot read the installed app's signature"
   if [[ "$sig" == *TeamIdentifier=5NZ4Q7NXJ4* ]]; then dest="$BACKUPS/Switchblade.official-$ver.app"
   else dest="$BACKUPS/Switchblade.fork-$(date +%Y%m%d-%H%M%S).app"; fi
-  if [ ! -e "$dest" ]; then ditto "$APP" "$dest"; codesign --verify --deep --strict "$dest" || die "backup is damaged"; fi
+  [ -e "$dest" ] || ditto "$APP" "$dest"
+  codesign --verify --deep --strict "$dest" || die "backup is damaged"
   say "backed up to $dest"
   stop_app
-  rm -rf "$BACKUPS/data-previous"; ditto "$HOME/.config/switchblade" "$BACKUPS/data-previous/config"
-  mkdir -p "$BACKUPS/data-previous/share"; chmod -R go-rwx "$BACKUPS/data-previous"
-  (cd "$HOME/.local/share/switchblade" && find . -type f -print0 | cpio -0pdm --quiet "$BACKUPS/data-previous/share")
+  rm -rf "$BACKUPS/data-previous"; mkdir -p "$BACKUPS/data-previous"; chmod 700 "$BACKUPS/data-previous"
+  ditto "$HOME/.config/switchblade" "$BACKUPS/data-previous/config"
+  (cd "$share" && find . -type f -print0 | cpio -0pdm --quiet "$BACKUPS/data-previous/share")
+  printf '%s\n%s\n%s\n' "$dest" "$clips" "$hotkey" >"$BACKUPS/pending"
   rm -rf "$APP"; ditto "$new" "$APP"
-  if ! start_app; then restore "$dest"; die "the new build did not start"; fi
-  after="$(running)"; now_clips="$(field clipboard_count <<<"$after")"
-  if [ -n "$clips" ] && [ "${now_clips:-0}" -lt "$clips" ]; then restore "$dest"; die "clipboard history went from $clips to ${now_clips:-0}"; fi
-  if [[ "$(field summon_hotkey_bound <<<"$after")" != true ]] || { [ -n "$hotkey" ] && [ "$(field summon_hotkey <<<"$after")" != "$hotkey" ]; }; then
-    restore "$dest"; die "the $hotkey shortcut did not bind"
-  fi
-  say "installed $(field version <<<"$after") ($(field channel <<<"$after")): $now_clips clips, $(field summon_hotkey <<<"$after") bound"
-  # Keep every official build and the three newest fork builds.
-  ls -1dt "$BACKUPS"/Switchblade.fork-*.app 2>/dev/null | tail -n +4 | while IFS= read -r old; do rm -rf "$old"; done
+  start_app || rc=$?
+  if [ "$rc" = 1 ]; then restore "$dest"; die "the new build did not start"; fi
+  health
 }
 
 rollback() {
@@ -176,6 +213,6 @@ rollback() {
 push() { git push origin dev "$FEATURE" "$MAIN"; }
 
 case "${1:-}" in
-  check|merge|build|suite|report|native|verify|install|rollback|push) "$1" ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  check|merge|build|suite|report|native|verify|install|health|rollback|push) "$@" ;;
+  *) sed -n '2,20p' "$0"; exit 2 ;;
 esac
