@@ -82,7 +82,12 @@ suite() {
   done
   wait
   rm -rf "$d"
-  local total=0 line new=""
+  report
+}
+
+# Judges the shard logs: every shard finished, a plausible count ran, and nothing new fails.
+report() {
+  local s total=0 line new=""
   for s in 0 1 2; do
     line="$(grep -E 'picked=[0-9]+ .*passed=' "$LOGS/shard$s.log" | tail -1)" || true
     [ -n "$line" ] || { tail -20 "$LOGS/shard$s.log"; die "shard $s never finished"; }
@@ -105,11 +110,13 @@ native() {
 verify() {
   # build.sh stamps version files the tests read, so it goes first; the rest is independent.
   build
-  local rc=0 pid
-  native >"$LOGS/native.log" 2>&1 & pid=$!
+  local rc=0
+  # suite waits for every background job, so the native result comes back through its log.
+  { native && echo native-ok; } >"$LOGS/native.log" 2>&1 &
   suite || rc=1
-  wait "$pid" || rc=1
+  wait
   tail -4 "$LOGS/native.log"
+  grep -qx native-ok "$LOGS/native.log" || rc=1
   [ "$rc" = 0 ] || die "verification failed; logs in $LOGS"
   say "verified $(git rev-parse --short HEAD)"
 }
@@ -169,6 +176,6 @@ rollback() {
 push() { git push origin dev "$FEATURE" "$MAIN"; }
 
 case "${1:-}" in
-  check|merge|build|suite|native|verify|install|rollback|push) "$1" ;;
+  check|merge|build|suite|report|native|verify|install|rollback|push) "$1" ;;
   *) sed -n '2,17p' "$0"; exit 2 ;;
 esac

@@ -1,1 +1,3 @@
-# Exact names of tests that also fail on a clean upstream/dev, one per line. None right now.
+# Exact names of tests that also fail on a clean upstream/dev, one per line.
+# #933 added file drops without stubbing three functions in tests/clip_watch_mac_test.m.
+switchblade.macOS clipboard changeCount watcher compiles under -Werror and passes without touching real pasteboard
