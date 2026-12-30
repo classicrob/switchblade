@@ -158,6 +158,9 @@ int main(void) {
         put(@"folder/.hidden", "x", 1);
         r = fp_load(1, sub, false);
         CHECK([head(r)[8] isEqualToString:@"2"] && [body(r) hasSuffix:@"z dir/\n"]);
+        NSString *link = [g_dir stringByAppendingPathComponent:@"link"];
+        [NSFileManager.defaultManager createSymbolicLinkAtPath:link withDestinationPath:sub error:nil];
+        CHECK([head(fp_load(1, link, false))[8] isEqualToString:@"2"]);
 
         NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:3000 pixelsHigh:1000 bitsPerSample:8
             samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
