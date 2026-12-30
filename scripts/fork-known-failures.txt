@@ -1,1 +1,1 @@
-switchblade.no Switchblade source draws a sparkles symbol or a four-point star glyph; only emoji catalog data may mention sparkles
+# Exact names of tests that also fail on a clean upstream/dev, one per line. None right now.

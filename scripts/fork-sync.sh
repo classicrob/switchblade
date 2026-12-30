@@ -102,7 +102,17 @@ native() {
   "$ROOT/.build/file_preview_test"
 }
 
-verify() { build; native; suite; }
+verify() {
+  # build.sh stamps version files the tests read, so it goes first; the rest is independent.
+  build
+  local rc=0 pid
+  native >"$LOGS/native.log" 2>&1 & pid=$!
+  suite || rc=1
+  wait "$pid" || rc=1
+  tail -4 "$LOGS/native.log"
+  [ "$rc" = 0 ] || die "verification failed; logs in $LOGS"
+  say "verified $(git rev-parse --short HEAD)"
+}
 
 running() { "$APP/Contents/MacOS/switchblade" ctl status 2>/dev/null || true; }
 field() { sed -E "s/.*\"$1\":\"?([^,\"}]*).*/\1/"; }
