@@ -4,6 +4,7 @@ namespace switchblade
 
 priv const SPACE_ENTRY_SENTINEL: u32 = 0xffff_fffeu32
 priv const SPACE_PILL_SYMBOL: str = "externaldrive.badge.icloud"
+priv const SPACE_MAX_ROWS: u64 = 200
 priv const SPACE_JOBS_REFRESH_NS: u64 = 2_000_000_000
 priv const SPACE_CLOUD_NOTE: str = "Cloud-only in Space Drive · ⏎ Open · ⌘K Actions"
 

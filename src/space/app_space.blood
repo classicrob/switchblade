@@ -8,7 +8,8 @@ priv fn space_is_active(st: LauncherState) -> bool {
 
 /// The drive item behind row `i`, while its scope is up.
 priv fn space_item_at(st: LauncherState, i: u64) -> Option<SpaceItem> {
-    if !space_is_active(st) || i >= st.rows.len() { return .None }
+    // Rows from the list before can still be up for a moment while a page opens, so trust only the drive's own.
+    if !space_is_active(st) || i >= st.rows.len() || i >= st.space_rows.len() || st.rows[i].entry_id.raw != SPACE_ENTRY_SENTINEL { return .None }
     let at = st.space_rows[i]
     if at < st.space.items.len() { .Some(st.space.items[at].clone()) } else { .None }
 }
@@ -38,6 +39,8 @@ priv fn app_enter_space(mut st: LauncherState, mut vs: LauncherViewState, host: 
 priv fn app_space_open_page(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, page: SpacePage) needs { AppServices, std.sys.Clock } {
     st.space.page = page
     st.space.items = []
+    st.rows = []
+    st.space_rows = []
     st.space.error = ""
     st.selected = 0
     st.scroll_y = 0.0
@@ -76,6 +79,8 @@ priv fn space_build_rows(mut st: LauncherState) {
     st.space_rows = []
     for i: u64 in 0..st.space.items.len() {
         let it = st.space.items[i]
+        // A long archive is for filtering, not scrolling; the filter still sees all of it.
+        if st.rows.len() == SPACE_MAX_ROWS { break () }
         if q.len() > 0 && !std.text.lower(it.title).contains(q) && !std.text.lower(it.subtitle).contains(q) { continue }
         st.rows.push(space_row(it, i))
         st.space_rows.push(i)

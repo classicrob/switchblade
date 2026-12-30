@@ -15,6 +15,8 @@
 #define SP_NAMES_NS    (25ull * NSEC_PER_MSEC)
 #define SP_CONTENT_NS  (150ull * NSEC_PER_MSEC)
 #define SP_NEWEST_NS   (400ull * NSEC_PER_MSEC)
+// Nothing is being typed, and a cold index has to come off the disk.
+#define SP_RECENT_NS   (3ull * NSEC_PER_SEC)
 #define SP_LOOKUP_NS   (500ull * NSEC_PER_MSEC)
 #define SP_TEXT_CHARS  32768
 #define SP_OUTPUT_CAP  (1024u * 1024u)
@@ -243,7 +245,7 @@ static void sp_search(uint64_t host, uint64_t seq, NSString *query) {
     NSString *match = sp_match(query, raw);
     int rc;
     if (!match) {
-        rc = sp_collect(SP_RECENT, nil, SP_LIMIT, (SpBudget){ g2_mono_ns() + SP_NEWEST_NS, seq }, seen, rows, &count);
+        rc = sp_collect(SP_RECENT, nil, SP_LIMIT, (SpBudget){ g2_mono_ns() + SP_RECENT_NS, seq }, seen, rows, &count);
     } else {
         NSString *names = [NSString stringWithFormat:@"name : (%@)", match];
         // One or two letters match too much to rank in time, so don't try.

@@ -151,3 +151,34 @@ test "a cloud-only preview shows indexed text, and without any says how to get t
     view_emit_row_icon(mut vs, row, st, ui.Rect.new(0.0, 0.0, 22.0, 22.0), false, ui.Rect.new(0.0, 0.0, 750.0, 460.0), LAYER_BASE)
     assert vs.icons.len() == 1 && vs.icons[0].kind == ICON_EXT
 }
+
+test "rows left from another list are never taken for the drive's while a page opens" {
+    provide { std.sys.Host, AppTest } {
+        provide { SpaceDriveOk } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = spt_launcher()
+            st.scope = SearchScope.Files
+            st.space.active = true
+            let e = new_entry_prelowered("a.md", "a.md", IndexDir { path: "/Users/demo", lower: "~", disp: "~" }, false, 2)
+            st.rows = [row_from_entry_rc(e, EntryId { raw: 0 }, "file:/Users/demo/a.md", false, RankReceipt {})]
+            assert space_item_at(st, 0) is .None
+            // A long list shows its start, and the filter reaches past it.
+            app_enter_space(mut st, mut vs, host, SpacePage.Archived, "", 1_000)
+            for i: u64 in 0..500 { st.space.items.push(SpaceItem { title: "item $i", path: "/Users/demo/Space/item $i" }) }
+            space_build_rows(mut st)
+            assert st.rows.len() == SPACE_MAX_ROWS
+            app_set_query_plain(mut st, "item 499")
+            space_build_rows(mut st)
+            assert st.rows.len() == 1 && (space_item_at(st, 0) ?? SpaceItem {}).title == "item 499"
+            // Every page opens, draws and closes before its list arrives.
+            for page in SPACE_PAGES {
+                app_enter_space(mut st, mut vs, host, page, "", 1_000)
+                assert space_item_at(st, 0) is .None && st.space.page == page && st.rows.len() == 0
+                app_space_tick(mut st, host, 2_000)
+                app_open_actions(mut st, host)
+                st.overlay.actions.open = false
+            }
+        }
+    }
+}
