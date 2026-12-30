@@ -5,3 +5,6 @@
 /std/
 libs/switchblade_host/linux/
 .DS_Store
+
+# Installed-app and data backups from scripts/fork-sync.sh; private, never committed.
+/backups/

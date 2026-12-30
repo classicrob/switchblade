@@ -1,0 +1,1 @@
+switchblade.no Switchblade source draws a sparkles symbol or a four-point star glyph; only emoji catalog data may mention sparkles
