@@ -284,7 +284,7 @@ priv fn timers_create_build(
     v.pad(ui.slab.Insets.xy(ROW_PILL_X, 0.0))
 
     let card = v.aligned("create_card", ui.slab.Len.Fill, ui.slab.Len.Fill, 0.0, ui.slab.Align.Center)
-    v.style(slab_selection_style(glass, RADIUS_PILL))
+    v.style(slab_selection_style(th, glass, RADIUS_PILL))
     v.pad(ui.slab.Insets.xy(PAD_INNER, 0.0))
 
     v.sf_symbol("plus", "plus.circle.fill", 16.0, 14.0, 1u8, ui.slab.IconTint.Color { color: slab_ink(th, Ink.AccentSoft, State.Rest) })
@@ -368,7 +368,7 @@ priv fn timers_rows_build(
         let is_paused: bool = it.run == TimerRun.Paused
 
         let row = v.aligned(timers_row_key(i), ui.slab.Len.Fill, ui.slab.Len.Fixed { pt: TIMERS_ROW_H }, 0.0, ui.slab.Align.Center)
-        if is_sel { v.style(slab_selection_style(glass, RADIUS_PILL)) }
+        if is_sel { v.style(slab_selection_style(th, glass, RADIUS_PILL)) }
         else if is_hov { v.style(slab_hover_style(th, RADIUS_PILL)) }
         v.pad(ui.slab.Insets.xy(PAD_INNER, 0.0))
 
@@ -496,7 +496,7 @@ priv fn timers_empty_build(
         let kw: f32 = if i < key_ws.len() && key_ws[i] > 0.0 { key_ws[i] + 4.0 } else { 18.0 }
 
         let pill = v.aligned(timers_preset_key(i), ui.slab.Len.Fixed { pt: TIMERS_EMPTY_PRESET_W }, ui.slab.Len.Fixed { pt: TIMERS_EMPTY_PRESET_H }, 0.0, ui.slab.Align.Center)
-        if is_sel { v.style(slab_selection_style(glass, RADIUS_INNER)) }
+        if is_sel { v.style(slab_selection_style(th, glass, RADIUS_INNER)) }
         else { v.style(slab_box_style(ui.CornerShape.Squircle, RADIUS_INNER, RULE_W, view_glass_themed(th, GlassTone.Hover), view_glass_themed(th, GlassTone.ControlRim))) }
         v.spacer("sl", ui.slab.Len.Fill, ui.slab.Len.Fixed { pt: 1.0 })
         v.text_box("dur", dur, ui.slab.Len.Fixed { pt: dw }, ui.slab.Len.Fixed { pt: 18.0 }, ui.slab.Font.aligned(TYPE_LABEL, ui.FACE_MEDIUM, ui.TextAlign.Left))

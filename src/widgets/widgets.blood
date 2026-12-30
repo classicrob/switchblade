@@ -344,7 +344,7 @@ priv fn build_active_root_widgets(
                     let is_bday = ev.is_birthday
                     let ongoing = now_s >= ev.start_s && now_s < ev.end_s
                     let rel = schedule_relative_badge(ev, now_s)
-                    let clk = sched_fmt_clock(ev.start_s, tz_offset_s)
+                    let clk = sched_fmt_clock(ev.start_s, tz_offset_s, live.schedule.locale)
                     let jlbl = if !is_bday && !(ev.video_provider is VideoProvider.None) && ev.video_url.len() > 0 {
                         video_provider_join_label(ev.video_provider)
                     } else { "" }

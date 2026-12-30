@@ -642,6 +642,7 @@ priv fn app_build_root_query_ctx(
         now_s,
         tz_offset_s,
         dt_target_tz_offset_s: dt_query_target_offset_s(query, now_s, tz_offset_s),
+        locale: st.rt.locale,
         platform,
         limit,
         dict_entry,

@@ -5,7 +5,7 @@ priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: Cl
     let pc = !platform.is_macos()
     let preferred = startup_summon_pref(platform, pref)
     let chosen = if !(opts.cli_hotkey is SummonHotkey.Auto) { opts.cli_hotkey } else { preferred }
-    if chosen is SummonHotkey.CtrlSpace | SummonHotkey.Custom { .. } {
+    if chosen is SummonHotkey.CtrlSpace | SummonHotkey.Copilot | SummonHotkey.Custom { .. } {
         let (kc, mods) = summon_hotkey_chord(chosen)
         let lbl = summon_hotkey_boot_label(platform, chosen)
         if !hotkey_os_reserved(platform, kc, mods) && host_register_summon_hotkey(host, kc.to_u64(), mods) {
@@ -53,6 +53,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let offscreen = options.demo || options.headless
     let user_home = get_home_dir()
     let xdg_config_home = std.os.env("XDG_CONFIG_HOME") ?? ""
+    let xdg_state_home = std.os.env("XDG_STATE_HOME") ?? ""
     let moz_legacy_home = (std.os.env("MOZ_LEGACY_HOME") ?? "") == "1"
     let home = get_store_home_dir()
     let is_dev_bin = args.len() > 0 && (args[0].ends_with("switchblade-dev") || args[0].ends_with("switchblade-dev.exe"))
@@ -159,8 +160,20 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         app_log(mut boot_logs, "switchblade: catalog ${cat.apps.len()} apps, indexed ${format_u64_commas(idx.entries.len())} files in ${idx_ms}ms (apps ${apps_ms}ms, files ${files_ms}ms)")
     }
     let spotlight_owns_cmd_space = if !platform.is_macos() { false } else if offscreen || early_quit { true } else { host_spotlight_cmd_space_active() }
+    let summon_hyprland = !offscreen && summon_is_hyprland_wayland(
+        platform,
+        std.os.env("WAYLAND_DISPLAY") ?? "",
+        std.os.env("HYPRLAND_INSTANCE_SIGNATURE") ?? "",
+        std.os.env("XDG_CURRENT_DESKTOP") ?? "",
+    )
     let (active_summon_hotkey, hk_note) = if early_quit { (SummonHotkey.OptSpace, "Skipped (exiting)") } else if options.headless { (SummonHotkey.OptSpace, "Headless (none)") } else if options.demo { (SummonHotkey.OptSpace, "Demo (none)") } else { register_preferred_hotkey(host, platform, options, overrides.summon_hotkey, spotlight_owns_cmd_space) }
-    let hk_log = if platform.is_linux() && hk_note == "Hotkey unavailable" { "Hotkey unavailable (bind switchblade --toggle in your compositor)" } else { hk_note.clone() }
+    let hk_log = if !early_quit && summon_hyprland && hk_note != "Hotkey unavailable" {
+        "Registered via portal, not bound (bind switchblade --toggle or switchblade:sb-1 in Hyprland)"
+    } else if platform.is_linux() && hk_note == "Hotkey unavailable" {
+        "Hotkey unavailable (bind switchblade --toggle in your compositor)"
+    } else {
+        hk_note.clone()
+    }
     app_log(mut boot_logs, "switchblade: hotkey = $hk_log")
     let proof_widgets = offscreen && options.proof_widgets.len() > 0
     let widgets_cfg = if proof_widgets {
@@ -177,13 +190,24 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         if raw.len() > 0 { ClipboardHistory.decode_tsv(raw) } else { ClipboardHistory.new() }
     }
     let weather = WeatherState.new()
-    if offscreen {
+    let (locale, locale_currency) = if offscreen {
         weather.units = options.proof_weather_units
+        (LocaleFormat {}, DEFAULT_CURRENCY)
     } else {
-        WeatherState.apply_prefs(mut weather, load_weather_prefs_tsv(home), host_weather_locale())
+        let locale_raw = host_weather_locale()
+        WeatherState.apply_prefs(mut weather, load_weather_prefs_tsv(home), locale_raw)
         let cached_wx = load_weather_cache_tsv(home)
         if cached_wx.len() > 0 { WeatherState.restore_cache(mut weather, cached_wx) }
+        let loc_env = LocaleEnv {
+            lc_all: std.os.env("LC_ALL") ?? "",
+            lc_time: std.os.env("LC_TIME") ?? "",
+            lc_numeric: std.os.env("LC_NUMERIC") ?? "",
+            lc_monetary: std.os.env("LC_MONETARY") ?? "",
+            lang: std.os.env("LANG") ?? "",
+        }
+        locale_resolve(locale_raw, loc_env)
     }
+    if !offscreen { locale_apply_default_currency(mut overrides, locale_currency) }
     let chat = if options.demo && options.initial_mode is ViewMode.Chat {
         ChatState.demo()
     } else {
@@ -198,7 +222,12 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         save_glass_slot(home, 1, glass)
         save_glass_config(home, glass)
     }
-    host_sync_glass(host, glass, glass_slots)
+    let custom_theme = if offscreen {
+        CustomTheme {}
+    } else {
+        load_custom_theme(ThemePaths { home: home.clone(), user_home: user_home.clone(), xdg_state_home: xdg_state_home.clone(), xdg_config_home: xdg_config_home.clone() }, platform, CustomTheme {})
+    }
+    host_sync_glass(host, custom_theme.apply_glass(glass), glass_slots)
     let knobs_open = if options.start_knobs && !options.headless { host_toggle_knobs(host, 1) } else { false }
     let upd_mode = if options.demo { UpdateRunMode.Demo } else if options.headless { UpdateRunMode.Headless } else { UpdateRunMode.Live }
     let updater = if dev_mode { UpdateState.new_off() } else { app_init_updater(home, overrides, upd_mode, now_epoch_s(), std.sys.Clock.now()) }
@@ -234,10 +263,13 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         rt: HostRuntimeState {
             user_home: user_home.clone(),
             xdg_config_home,
+            xdg_state_home,
             moz_legacy_home,
             custom_roots,
             win_env,
             tz_offset_s: host_tz_offset_s(),
+            locale,
+            locale_currency,
             headless_daemon: options.headless_daemon,
             allow_private: options.allow_private,
             dev_mode,
@@ -251,9 +283,11 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             reduced_motion: if options.headless { false } else { host_should_reduce_motion() },
             glass,
             glass_slots, system_dark,
+            custom_theme,
             knobs_open,
             active_summon_hotkey,
-            active_hotkey_registered: offscreen || hk_note != "Hotkey unavailable",
+            active_hotkey_registered: offscreen || (!summon_hyprland && hk_note != "Hotkey unavailable"),
+            summon_hyprland,
             spotlight_owns_cmd_space,
             app_icon_paths: host_app_icon_paths(),
         },
@@ -272,6 +306,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         },
         live: LiveWidgetsState {
             widgets_cfg,
+            schedule: ScheduleState { locale },
             contacts: if offscreen && contacts_platform_supported(platform) { ContactsState.demo(now_epoch_s(), host_tz_offset_s()) } else { ContactsState.new() },
             oc_sessions: if options.demo { oc_demo_sessions(now_epoch_s()) } else { [] },
             rates: rates_state,

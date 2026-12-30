@@ -142,7 +142,7 @@ priv fn app_delete_quicklink_from_root(mut st: LauncherState, mut vs: LauncherVi
         let kw = st.catalog.quicklinks[idx].keyword.clone()
         let next = quicklinks_delete(st.catalog.quicklinks, kw)
         if !app_commit_quicklinks(mut st, next) { return app_set_toast(mut st, "Couldn't save. Check quicklinks.tsv", now_ns) }
-        app_remove_quicklink_hotkey(mut st, host, kw)
+        app_remove_quicklink_bindings(mut st, host, kw)
         app_refresh_results(mut st, mut vs, host)
         app_set_toast(mut st, "Deleted quicklink \"$kw\"", now_ns)
     }
@@ -187,21 +187,25 @@ priv fn app_migrate_quicklink_key(mut st: LauncherState, host: HostHandle, move 
     if us_changed && st.is_live() { save_usage_store(st.home, st.catalog.usage) }
 }
 
-/// Remove and unregister a deleted quicklink's global hotkey so it does not linger as an orphan.
-priv fn app_remove_quicklink_hotkey(mut st: LauncherState, host: HostHandle, keyword: str) needs { Store, Input } {
+/// Remove a deleted quicklink's global hotkey and aliases so they do not linger as orphans.
+priv fn app_remove_quicklink_bindings(mut st: LauncherState, host: HostHandle, keyword: str) needs { Store, Input } {
     let key = "ql:${std.text.lower(quicklink_tsv_clean(keyword))}"
-    if !OverrideStore.clear_hotkey(mut st.overrides, key) { return () }
+    let cleared_hk = OverrideStore.clear_hotkey(mut st.overrides, key)
+    let cleared_al = OverrideStore.clear_aliases(mut st.overrides, key)
+    if !cleared_hk && !cleared_al { return () }
     if st.is_live() { save_override_store(st.home, st.overrides) }
-    if !st.overlay.actions.recording() { let _ = app_sync_custom_hotkeys(st, host) }
+    if cleared_hk && !st.overlay.actions.recording() { let _ = app_sync_custom_hotkeys(st, host) }
 }
 
-/// Offline counterpart of [[app_remove_quicklink_hotkey]] for `ctl quicklinks remove`.
-priv fn ctl_remove_quicklink_hotkey_offline(home: str, keyword: str) needs { Store, std.sys.Fs } {
+/// Offline counterpart of [[app_remove_quicklink_bindings]] for `ctl quicklinks remove`.
+priv fn ctl_remove_quicklink_bindings_offline(home: str, keyword: str) needs { Store, std.sys.Fs } {
     let key = "ql:${std.text.lower(quicklink_tsv_clean(keyword))}"
     if (try ctl_lock_offline_config(home, "overrides.tsv")) is .Ok(ov_fd) {
         defer std.sys.Fs.close_quiet(move ov_fd)
         if ctl_config_read_overrides(home) is .Ok((_, ov)) {
-            if OverrideStore.clear_hotkey(mut ov, key) { save_override_store(home, ov) }
+            let cleared_hk = OverrideStore.clear_hotkey(mut ov, key)
+            let cleared_al = OverrideStore.clear_aliases(mut ov, key)
+            if cleared_hk || cleared_al { save_override_store(home, ov) }
         }
     }
 }
@@ -268,7 +272,7 @@ priv fn app_quicklinks_delete_selected(mut st: LauncherState, host: HostHandle, 
     let kw = link.keyword.clone()
     let next = quicklinks_delete(st.catalog.quicklinks, kw)
     if !app_commit_quicklinks(mut st, next) { return app_set_toast(mut st, "Couldn't save. Check quicklinks.tsv", now_ns) }
-    app_remove_quicklink_hotkey(mut st, host, kw)
+    app_remove_quicklink_bindings(mut st, host, kw)
     QuicklinkEditorState.cancel(mut st.overlay.ql_editor)
     app_refilter_quicklinks(mut st, "")
     app_set_toast(mut st, "Deleted quicklink \"$kw\"", now_ns)

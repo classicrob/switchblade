@@ -236,6 +236,15 @@ priv fn ext_format_permissions(m: ExtManifest) -> str {
         }
         if g.selection { any_cap = true; buf.push_str("  - selection: read selected text on launch\n") }
         if g.sensitive { any_cap = true; buf.push_str("  - sensitive: omit from history and frecency\n") }
+        if m.hooks.any() {
+            any_cap = true
+            let hook_names: Vec<str> = []
+            if m.hooks.on_show { hook_names.push("on_show") }
+            if m.hooks.on_hide { hook_names.push("on_hide") }
+            buf.push_str("  - hooks: ")
+            ext_push_joined(mut buf, hook_names)
+            buf.push_str(" (runs automatically on panel show/hide)\n")
+        }
         if !any_cap {
             buf.push_str("  - none (fully isolated)\n")
         }

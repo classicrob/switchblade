@@ -157,7 +157,10 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         }
         ConfigKey.OpenCodeAiModel => app_sync_ai_model_page(mut st)
         ConfigKey.EmojiSkinTone => if st.mode is ViewMode.Root && is_emoji_shortcode_query(st.query) { app_rebuild_rows(mut st, host) }
-        ConfigKey.SummonHotkey | ConfigKey.HotkeyToggleVisibility | ConfigKey.LaunchAtLogin | ConfigKey.DefaultCurrency | ConfigKey.WindowGaps | ConfigKey.AlmostMaximizeSize | ConfigKey.WindowCycling
+        ConfigKey.DefaultCurrency => if !st.overrides.default_currency_set {
+            locale_apply_default_currency(mut st.overrides, st.rt.locale_currency)
+        }
+        ConfigKey.SummonHotkey | ConfigKey.HotkeyToggleVisibility | ConfigKey.LaunchAtLogin | ConfigKey.WindowGaps | ConfigKey.AlmostMaximizeSize | ConfigKey.WindowCycling
             | ConfigKey.Accent | ConfigKey.SearchHideRowTypes | ConfigKey.SearchInlineAutocomplete
             | ConfigKey.SearchFallbacks | ConfigKey.ClipIgnoreSecrets | ConfigKey.OpenCodePasswordSet
             | ConfigKey.LabsExpandMotion => ()

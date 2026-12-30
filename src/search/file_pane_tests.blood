@@ -72,9 +72,10 @@ test "file facts read as a date, a running time and the one detail its kind has"
     // 2026-12-30 07:31 UTC, in New York.
     let now: i64 = 1_798_615_860
     let tz: i64 = -5 * 3600
-    assert file_pane_date(now, now, tz) == "Today at 2:31 AM"
-    assert file_pane_date(now - 86400, now, tz) == "Yesterday at 2:31 AM"
-    assert file_pane_date(now - 3 * 86400, now, tz) == "Dec 27, 2026 at 2:31 AM"
+    assert file_pane_date(now, now, tz, LocaleFormat {}) == "Today at 2:31 AM"
+    assert file_pane_date(now - 86400, now, tz, LocaleFormat {}) == "Yesterday at 2:31 AM"
+    assert file_pane_date(now - 3 * 86400, now, tz, LocaleFormat {}) == "December 27, 2026 at 2:31 AM"
+    assert file_pane_date(now - 3 * 86400, now, tz, LocaleFormat { hour24: true, date_order: DateOrder.Dmy }) == "27 December 2026 at 02:31"
     assert file_pane_duration(400) == "0:00" && file_pane_duration(42_000) == "0:42" && file_pane_duration(3_723_000) == "1:02:03"
     assert file_pane_detail(FilePaneState { kind: FilePaneKind.Picture, info: FileInfo { w: 1920, h: 1080, ms: 42_000 } }) == .Some(("Duration", "0:42 · 1920 × 1080"))
     assert file_pane_detail(FilePaneState { kind: FilePaneKind.Picture, info: FileInfo { w: 64, h: 32 } }) == .Some(("Dimensions", "64 × 32"))

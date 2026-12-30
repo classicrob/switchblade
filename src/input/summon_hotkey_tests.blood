@@ -98,7 +98,7 @@ test "parse_summon_hotkey and summon_hotkey_slug handle presets, custom chords, 
     assert parse_summon_hotkey("ctrl+p", Platform.Linux) == .Some(SummonHotkey.Custom { mac_keycode: 35, mods: MOD_CMD })
 
     // Reject empty, bare non-F-keys, Shift-only, hard-blocked Cmd chords, duplicates, and unsupported keys.
-    for bad in ["", "space", "shift+space", "cmd+q", "cmd+w", "cmd+h", "cmd+m", "cmd+c", "cmd+v", "cmd+x", "cmd+z", "cmd+a", "cmd+tab", "cmd+escape", "cmd+cmd+space", "cmd+", "+space", "f0", "f21", "bogus+space", "unknown"] {
+    for bad in ["", "space", "shift+space", "cmd+q", "cmd+w", "cmd+h", "cmd+m", "cmd+c", "cmd+v", "cmd+x", "cmd+z", "cmd+a", "cmd+tab", "cmd+escape", "cmd+cmd+space", "cmd+", "+space", "f0", "f21", "copilot", "win+shift+f23", "bogus+space", "unknown"] {
         assert parse_summon_hotkey(bad, Platform.MacOS) is .None
     }
 }
@@ -111,6 +111,7 @@ test "overrides.tsv K row persists ctrl+space and custom summon chords compatibl
         (SummonHotkey.CmdSpace, "K\tcmd+space\n"),
         (SummonHotkey.OptSpace, "K\topt+space\n"),
         (SummonHotkey.CtrlSpace, "K\tctrl+space\n"),
+        (SummonHotkey.Copilot, "K\tcopilot\n"),
         (SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }, "K\tcmd+shift+space\n"),
         (SummonHotkey.Custom { mac_keycode: 105, mods: 0 }, "K\tf13\n"),
         (SummonHotkey.Custom { mac_keycode: 76, mods: MOD_CTRL }, "K\tcustom\t8\t76\n"),
@@ -691,6 +692,57 @@ test "Wayland portal assigned summon trigger updates Settings label and ctl stat
             assert settings_snapshot(st).summon_hotkey == "Strg+Leertaste"
             let d5 = json_get(json_parse(ctl_dispatch_live(mut st, mut vs, h_loc, ctl_op_req_json("status"), 510)) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
             assert json_str(d5, "summon_hotkey") == "Strg+Leertaste" && json_bool(d5, "summon_hotkey_bound", false)
+        }
+    }
+}
+
+test "Hyprland Wayland stays unbound without a portal trigger and directs users to bind (#917)" {
+    assert summon_is_hyprland_wayland(Platform.Linux, "wayland-1", "abc123", "")
+    assert summon_is_hyprland_wayland(Platform.Linux, "wayland-1", "", "Hyprland")
+    assert summon_is_hyprland_wayland(Platform.Linux, "wayland-1", "", "uwsm: hyprland")
+    assert !summon_is_hyprland_wayland(Platform.Linux, "", "abc123", "Hyprland")
+    assert !summon_is_hyprland_wayland(Platform.Linux, "wayland-1", "", "KDE")
+    assert !summon_is_hyprland_wayland(Platform.Linux, "wayland-1", "", "Hyprland2")
+    assert !summon_is_hyprland_wayland(Platform.MacOS, "wayland-1", "abc123", "Hyprland")
+    assert !summon_is_hyprland_wayland(Platform.Windows, "wayland-1", "abc123", "Hyprland")
+
+    provide { std.sys.Host, AppTest } {
+        provide { Input.PortalTrigger } {
+            let h_empty = HostHandle { raw: 0 }
+            let h_alt = HostHandle { raw: 2 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Settings, false)
+            st.platform = Platform.Linux
+            st.panel.settings.tab = SettingsSection.Hotkeys
+            st.panel.active_summon_hotkey = SummonHotkey.OptSpace
+            st.panel.active_hotkey_registered = false
+            st.panel.summon_hyprland = true
+
+            // Portal accepts registration, but Hyprland never assigns a key: stay unbound and tell the user to bind.
+            app_set_summon_hotkey(mut st, h_empty, SummonHotkey.CmdSpace, 100)
+            assert !st.panel.active_hotkey_registered
+            assert st.overrides.summon_hotkey == SummonHotkey.CmdSpace
+            assert st.overlay.toast.contains("Hyprland") && st.overlay.toast.contains("switchblade --toggle")
+            assert !st.overlay.toast.contains("set to")
+
+            let d1 = json_get(json_parse(ctl_dispatch_live(mut st, mut vs, h_empty, ctl_op_req_json("status"), 110)) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+            assert !json_bool(d1, "summon_hotkey_bound", true)
+
+            // Even a bound=1 status with an empty trigger stays unbound on Hyprland.
+            app_dispatch_event(mut st, mut vs, h_empty, ui.HostEvent { kind: 9, a: MENU_HOTKEY_STATUS, b: 1, ..host_event_zero() }, 120)
+            assert !st.panel.active_hotkey_registered
+            let snap = settings_snapshot(st)
+            assert snap.summon_hotkey == "Not bound" && !snap.summon_registered && snap.summon_hyprland
+            let rvs = LauncherViewState.new()
+            rvs.linux_keys = true
+            render_settings_view(mut rvs, snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
+            let txt = bytes_into_str(rvs.text)
+            assert txt.contains("Not bound") && txt.contains("Hyprland") && txt.contains("switchblade --toggle")
+            assert !has_macos_leak(txt)
+
+            // If a future portal reports a non-empty trigger, honor it.
+            app_dispatch_event(mut st, mut vs, h_alt, ui.HostEvent { kind: 9, a: MENU_HOTKEY_STATUS, b: 1, ..host_event_zero() }, 200)
+            assert st.panel.active_hotkey_registered && settings_snapshot(st).summon_hotkey == "Alt+Space"
         }
     }
 }
