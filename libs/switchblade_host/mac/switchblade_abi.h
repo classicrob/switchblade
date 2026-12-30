@@ -187,6 +187,8 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_THUMB_CARD    3u
 #define SWITCHBLADE_THUMB_PREVIEW 4u
 #define SWITCHBLADE_THUMB_CONTACT 5u
+// Files preview stage: spec is "<stamp>\t<path>".
+#define SWITCHBLADE_THUMB_FILE    6u
 
 // Application lifecycle operations for switchblade_mac_app_lifecycle.
 #define SWITCHBLADE_APP_OP_QUIT       1u
@@ -330,6 +332,8 @@ uint64_t switchblade_mac_unlink_file(const uint8_t *path, uint64_t path_len);
 int64_t  switchblade_mac_tz_offset_s(void);
 uint64_t switchblade_mac_quicklook(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_pick_color(uint64_t host);
+uint64_t switchblade_mac_file_preview_request(uint64_t host, uint64_t seq, const uint8_t *path, uint64_t path_len, uint64_t want_text);
+uint64_t switchblade_mac_file_preview_read(uint64_t host, uint8_t *buf, uint64_t cap);
 int64_t  switchblade_mac_pick_import(uint64_t host, uint8_t *buf, uint64_t cap);
 
 // Script commands & Tier 0 extensions.

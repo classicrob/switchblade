@@ -1,6 +1,6 @@
 // Explicit unavailable stubs for macOS-only DesktopHost entry points that are capability-gated
 // out on Windows (Spotlight screenshot search, Storage scanner, Raycast/Alfred modal import,
-// macOS Open-dialog injection, out-of-process Vision OCR worker, and CGEventTap recorder gate).
+// macOS Open-dialog injection, Files preview loader, out-of-process Vision OCR worker, and CGEventTap recorder gate).
 #include "switchblade_abi.h"
 
 uint64_t switchblade_mac_ocr_worker(const uint8_t *path, uint64_t path_len, uint64_t join_newline) {
@@ -66,5 +66,15 @@ uint64_t switchblade_mac_storage_read(uint64_t host, uint8_t *buf, uint64_t cap)
 
 uint64_t switchblade_mac_storage_trash(uint64_t host, const uint8_t *bytes, uint64_t len) {
     (void)host; (void)bytes; (void)len;
+    return 0u;
+}
+
+uint64_t switchblade_mac_file_preview_request(uint64_t host, uint64_t seq, const uint8_t *path, uint64_t path_len, uint64_t want_text) {
+    (void)host; (void)seq; (void)path; (void)path_len; (void)want_text;
+    return 0u;
+}
+
+uint64_t switchblade_mac_file_preview_read(uint64_t host, uint8_t *buf, uint64_t cap) {
+    (void)host; (void)buf; (void)cap;
     return 0u;
 }

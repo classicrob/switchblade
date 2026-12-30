@@ -1,0 +1,430 @@
+/// The Files preview pane's model: what the selected file shows, when it loads, and its typeset text.
+/// Drawing is in `src/views/view_files.blood`; the native Quick Look window (⌘Y) is `file_preview.blood`.
+namespace switchblade
+
+/// A lone selection loads at once. While the arrow key repeats, only the file it rests on does.
+priv const FILE_PANE_SETTLE_NS: u64 = 70_000_000
+priv const FILE_PANE_QUIET_NS: u64 = 180_000_000
+/// How long a load may take before the pane says so.
+priv const FILE_PANE_SLOW_NS: u64 = 400_000_000
+/// Lines typeset for one file. The rest is a ⌘Y or an Open away.
+priv const FILE_PANE_MAX_LINES: u64 = 400
+
+/// How the pane shows a file, from its extension alone.
+@derive(Eq, Copy)
+pub enum FilePaneKind {
+    /// Drawn by the host: images, video frames, PDF and document pages, rendered HTML.
+    Picture,
+    Markdown,
+    Code,
+    Folder,
+    /// Unknown extensions: text if the bytes are text, else a picture or the file's icon.
+    Sniff,
+    /// Archives and programs: icon and facts only.
+    Plain,
+}
+
+/// What the host could read.
+@derive(Eq, Copy)
+pub enum FileStatus {
+    Ok,
+    Missing,
+    Denied,
+    /// An iCloud placeholder. Reading it would download the file.
+    Cloud,
+    Binary,
+    Special,
+}
+
+/// One reply from `FilePreviews`.
+pub struct FileInfo {
+    pub seq: u64 = 0
+    pub status: FileStatus = FileStatus.Ok
+    pub size: u64 = 0
+    pub mtime_s: i64 = 0
+    /// Changes with the file's date or size, so an edited file never shows a cached picture.
+    pub stamp: str = ""
+    pub w: u64 = 0
+    pub h: u64 = 0
+    pub ms: u64 = 0
+    /// PDF pages or folder items.
+    pub count: u64 = 0
+    pub truncated: bool = false
+    pub type_label: str = ""
+    pub body: str = ""
+}
+
+/// The pane's state for the selected file. A different path resets it.
+pub struct FilePaneState {
+    pub path: str = ""
+    pub kind: FilePaneKind = FilePaneKind.Plain
+    pub seq: u64 = 0
+    pub since_ns: u64 = 0
+    /// When to ask the host, 0 once asked.
+    pub due_ns: u64 = 0
+    pub in_flight: bool = false
+    pub slow: bool = false
+    pub ready: bool = false
+    pub info: FileInfo = FileInfo {}
+    pub lines: u64 = 0
+    pub doc: Vec<DocItem> = []
+    pub doc_h: f32 = 0.0
+    pub scroll_y: f32 = 0.0
+}
+
+priv fn file_pane_kind(path: str, is_dir: bool) -> FilePaneKind {
+    if is_dir { return FilePaneKind.Folder }
+    match file_preview_ext(path) {
+        "md" | "markdown" | "mdx" => return FilePaneKind.Markdown
+        "html" | "htm" | "xhtml" | "svg" => return FilePaneKind.Picture
+        "" => return FilePaneKind.Sniff
+        _ => ()
+    }
+    match file_preview_kind(path) {
+        FilePreviewKind.Image | FilePreviewKind.Media | FilePreviewKind.Pdf | FilePreviewKind.Document => FilePaneKind.Picture
+        FilePreviewKind.Text => FilePaneKind.Code
+        FilePreviewKind.Archive | FilePreviewKind.Executable => FilePaneKind.Plain
+        FilePreviewKind.Other => FilePaneKind.Sniff
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn file_pane_wants_text(kind: FilePaneKind) -> bool {
+    kind is FilePaneKind.Markdown | FilePaneKind.Code | FilePaneKind.Sniff
+}
+
+priv fn file_status_parse(s: str) -> FileStatus {
+    match s {
+        "ok" => FileStatus.Ok
+        "missing" => FileStatus.Missing
+        "denied" => FileStatus.Denied
+        "cloud" => FileStatus.Cloud
+        "binary" => FileStatus.Binary
+        _ => FileStatus.Special
+    }
+}
+
+/// Parse a host reply: one tab-separated header line, then the text head as it is.
+pub fn FileInfo.parse(raw: str) -> Option<FileInfo> {
+    let nl = std.text.find_sub_in(raw, 0, raw.len(), "\n") ?? return .None
+    let f = std.text.split(raw[0..nl].clone(), "\t")
+    if f.len() != 11 { return .None }
+    .Some(FileInfo {
+        seq: std.num.parse_u64(f[0]) ?? return .None,
+        status: file_status_parse(f[1]),
+        size: std.num.parse_u64(f[2]) ?? 0,
+        mtime_s: std.num.parse_i64(f[3]) ?? 0,
+        stamp: f[4].clone(),
+        w: std.num.parse_u64(f[5]) ?? 0,
+        h: std.num.parse_u64(f[6]) ?? 0,
+        ms: std.num.parse_u64(f[7]) ?? 0,
+        count: std.num.parse_u64(f[8]) ?? 0,
+        truncated: f[9] == "1",
+        type_label: f[10].clone(),
+        body: raw[(nl + 1)..raw.len()].clone(),
+    })
+}
+
+/// Files mode splits into a list and a preview while it has results. Screenshots keeps its own views,
+/// and other platforms keep the full-width list until their hosts can load previews.
+@budget(max_heap_allocs: 0)
+priv fn file_pane_shown(st: LauncherState) -> bool {
+    st.platform.is_macos() && st.mode is ViewMode.Root && st.scope is SearchScope.Files
+        && !st.screenshots.active && st.input.active_arg is .None
+        && !st.overlay.dev_inspect.open && st.rows.len() > 0
+}
+
+/// The selected file's row while the split is up.
+@budget(max_heap_allocs: 0)
+priv fn file_pane_row(st: LauncherState) -> Option<u64> {
+    if file_pane_shown(st) && st.selected < st.rows.len() && st.rows[st.selected].kind is DisplayRowKind.Entry && st.rows[st.selected].copy_text.len() > 0 {
+        .Some(st.selected)
+    } else {
+        .None
+    }
+}
+
+priv fn file_pane_row_is_dir(st: LauncherState, i: u64) -> bool {
+    let slot = st.rows[i].entry_id.raw.to_u64()
+    slot < st.idx.entries.len() && st.idx.entries[slot].path == st.rows[i].copy_text && st.idx.entries[slot].kind is EntryKind.Dir
+}
+
+/// Markdown without its leading YAML front matter, which is metadata rather than prose.
+priv fn file_pane_strip_front_matter(md: str) -> str {
+    if !md.starts_with("---\n") && !md.starts_with("---\r\n") { return md.clone() }
+    let at = (std.text.find_sub_in(md, 0, md.len(), "\n") ?? return md.clone()) + 1
+    while at < md.len() {
+        let end = std.text.find_sub_in(md, at, md.len(), "\n") ?? md.len()
+        let line = std.text.trim_end(md[at..end])
+        if line == "---" || line == "..." { return md[std.num.min(end + 1, md.len())..md.len()].clone() }
+        at = end + 1
+    }
+    md.clone()
+}
+
+/// The first `max` lines of `text`, and whether any were left out.
+priv fn file_pane_head(text: str, max: u64) -> (str, bool) {
+    let n: u64 = 0
+    for i: u64 in 0..text.len() {
+        if text.byte(i) == '\n' {
+            n += 1
+            if n == max { return (text[0..i].clone(), i + 1 < text.len()) }
+        }
+    }
+    (text.clone(), false)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn file_pane_line_count(text: str) -> u64 {
+    if text.len() == 0 { return 0 }
+    let n: u64 = 1
+    for i: u64 in 0..(text.len() - 1) {
+        if text.byte(i) == '\n' { n += 1 }
+    }
+    n
+}
+
+/// Typeset the loaded text once, `w` points wide, so scrolling and hovering only redraw it.
+priv fn file_pane_typeset(mut fp: FilePaneState, w: f32) needs { TextMeasure } {
+    fp.lines = file_pane_line_count(fp.info.body)
+    let (text, cut) = file_pane_head(if fp.kind is FilePaneKind.Markdown { file_pane_strip_front_matter(fp.info.body) } else { fp.info.body.clone() }, FILE_PANE_MAX_LINES)
+    let cx = DocCx { w }
+    if fp.kind is FilePaneKind.Markdown {
+        file_pane_put_markdown(mut cx, text)
+    } else if text.len() > 0 {
+        let dialect = if fp.kind is FilePaneKind.Folder { SyntaxDialect.Generic } else { syntax_from_fence_lang(file_preview_ext(fp.path)) }
+        let cols = std.num.max((w / std.num.max(view_text_w("0", TYPE_MICRO, 4), 1.0)).to_u64(), 8)
+        // `doc_put_code_line` indents for a code surface; the pane's card is that surface.
+        cx.x = -DOC_CODE_PAD_X
+        let in_block = false
+        let plain = file_pane_is_prose(fp.path)
+        for line in std.text.split(if text.ends_with("\n") { text[0..(text.len() - 1)].clone() } else { text }, "\n") {
+            if fp.kind is FilePaneKind.Folder {
+                file_pane_put_folder_line(mut cx, line)
+            } else if plain {
+                file_pane_put_plain_line(mut cx, strip_cr(line), cols)
+            } else {
+                doc_put_code_line(mut cx, strip_cr(line), dialect, mut in_block, cols)
+            }
+        }
+        cx.x = 0.0
+    }
+    if cx.out.len() > 0 && (cut || fp.info.truncated) {
+        cx.y += 6.0
+        cx.out.push(.Text { rect: ui.Rect.new(0.0, cx.y, w, DOC_LINE_H), text: if fp.kind is FilePaneKind.Folder { "More items in this folder" } else { "Preview ends here" }, style: DocStyle { size: TYPE_MICRO, weight: 1, ink: Ink.Faint }, align: 0, url: "" })
+        cx.y += DOC_LINE_H
+    }
+    fp.doc = cx.out
+    fp.doc_h = cx.y
+    // The pieces hold their own text now.
+    fp.info.body = ""
+}
+
+/// Plain text and logs, where code colors would only mislead.
+priv fn file_pane_is_prose(path: str) -> bool {
+    match file_preview_ext(path) {
+        "" | "txt" | "text" | "log" | "csv" | "tsv" | "rst" | "adoc" => true
+        _ => false
+    }
+}
+
+/// One uncolored line, wrapped at spaces.
+priv fn file_pane_put_plain_line(mut cx: DocCx, line: str, cols: u64) needs { TextMeasure } {
+    let rows: Vec<str> = []
+    clip_wrap_into(mut rows, clip_normalize_line(line), DOC_MAX_LINES, cols)
+    for row in rows {
+        if row.len() > 0 {
+            cx.out.push(.Text { rect: ui.Rect.new(0.0, cx.y, view_text_w(row, TYPE_MICRO, 4) + 2.0, DOC_CODE_LINE_H), text: row.clone(), style: DocStyle { size: TYPE_MICRO, weight: 4 }, align: 0, url: "" })
+        }
+        cx.y += DOC_CODE_LINE_H
+        cx.lines += 1
+    }
+}
+
+/// The cells of a `| a | b |` line, or none when it is not one.
+priv fn file_pane_table_cells(line: str) -> Vec<str> {
+    let t = std.text.trim(line)
+    if !t.starts_with("|") || t.len() < 3 { return [] }
+    let inner = std.text.replace(t[1..(if t.ends_with("|") { t.len() - 1 } else { t.len() })].clone(), "\\|", "¦")
+    let out: Vec<str> = []
+    for cell in std.text.split(inner, "|") { out.push(std.text.trim(cell).clone()) }
+    out
+}
+
+/// Whether `line` is the `|---|:-:|` rule under a table's header.
+priv fn file_pane_table_rule(line: str) -> bool {
+    let cells = file_pane_table_cells(line)
+    if cells.len() == 0 { return false }
+    for c in cells {
+        if !c.contains("-") { return false }
+        for i: u64 in 0..c.len() { if c.byte(i) != '-' && c.byte(i) != ':' { return false } }
+    }
+    true
+}
+
+/// Markdown with its tables set in columns; the shared typesetter handles everything between them.
+priv fn file_pane_put_markdown(mut cx: DocCx, md: str) needs { TextMeasure } {
+    let lines = std.text.split(md, "\n")
+    let chunk: str = ""
+    let fence: Option<MdFence> = .None
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = strip_cr(lines[i])
+        if fence is .Some(open) {
+            if md_fence_closes(open, line) { fence = .None }
+        } else if md_block(line) is .Fence { fence: open, lang: _ } {
+            fence = .Some(open)
+        } else if file_pane_table_cells(line).len() > 0 && i + 1 < lines.len() && file_pane_table_rule(lines[i + 1]) {
+            if std.text.trim(chunk).len() > 0 {
+                doc_put_markdown(mut cx, chunk, "")
+                cx.y += DOC_PARA_GAP
+            }
+            chunk = ""
+            let rows: Vec<Vec<str>> = [file_pane_table_cells(line)]
+            i += 2
+            while i < lines.len() && file_pane_table_cells(lines[i]).len() > 0 {
+                rows.push(file_pane_table_cells(lines[i]))
+                i += 1
+            }
+            file_pane_put_table(mut cx, rows)
+            cx.y += DOC_PARA_GAP
+            continue
+        }
+        chunk.push(line)
+        chunk.push("\n")
+        i += 1
+    }
+    if std.text.trim(chunk).len() > 0 { doc_put_markdown(mut cx, chunk, "") }
+}
+
+/// Columns take the width their text needs, shrunk together when the table is wider than the pane.
+priv fn file_pane_put_table(mut cx: DocCx, rows: Vec<Vec<str>>) needs { TextMeasure } {
+    let cols = rows[0].len()
+    let gap: f32 = 16.0
+    let widths: Vec<f32> = []
+    let total: f32 = 0.0
+    for c: u64 in 0..cols {
+        let w: f32 = 12.0
+        for r in rows {
+            if c < r.len() { w = std.num.max(w, view_text_w(md_plain_text(r[c]), TYPE_UI, 1) + 2.0) }
+        }
+        widths.push(w)
+        total += w
+    }
+    let room = std.num.max(cx.w - gap * (cols - 1).to_f32(), 24.0)
+    let k = std.num.min(room / total, 1.0)
+    for ri: u64 in 0..rows.len() {
+        if cx.lines >= DOC_MAX_LINES { return () }
+        let x: f32 = 0.0
+        for c: u64 in 0..cols {
+            let w = widths[c] * k
+            if c < rows[ri].len() {
+                let shown = view_fit_text(std.text.replace(md_plain_text(rows[ri][c]), "¦", "|"), w, TYPE_UI, if ri == 0 { 1 } else { 0 })
+                cx.out.push(.Text { rect: ui.Rect.new(x, cx.y, w, DOC_LINE_H), text: shown, style: DocStyle { size: TYPE_UI, weight: if ri == 0 { 1 } else { 0 }, ink: if ri == 0 { Ink.Title } else { Ink.Text } }, align: 0, url: "" })
+            }
+            x += w + gap
+        }
+        cx.y += DOC_LINE_H + 2.0
+        cx.lines += 1
+        if ri == 0 {
+            doc_put_rule(mut cx)
+            cx.y += 4.0
+        }
+    }
+}
+
+/// One item of a folder listing: its symbol, then its name.
+priv fn file_pane_put_folder_line(mut cx: DocCx, line: str) needs { TextMeasure } {
+    let is_dir = line.ends_with("/")
+    let name: str = if is_dir { line[0..(line.len() - 1)].clone() } else { line.clone() }
+    let shown = view_fit_text_middle(name, cx.w - 22.0, TYPE_BODY, 0)
+    cx.out.push(.Symbol { rect: ui.Rect.new(0.0, cx.y + 3.5, 12.0, 12.0), name: if is_dir { "folder" } else { "doc" }, ink: if is_dir { Ink.Accent } else { Ink.Faint }, url: "" })
+    cx.out.push(.Text { rect: ui.Rect.new(22.0, cx.y, view_text_w(shown, TYPE_BODY, 0) + 2.0, DOC_LINE_H), text: shown, style: DocStyle { size: TYPE_BODY }, align: 0, url: "" })
+    cx.y += DOC_LINE_H + 1.0
+    cx.lines += 1
+}
+
+/// Canned replies for the synthetic demo files, so proofs never read a disk.
+priv fn file_pane_demo_info(path: str, kind: FilePaneKind, now_s: i64) -> FileInfo {
+    let (label, body): (str, str) = match kind {
+        FilePaneKind.Markdown => ("Markdown Document", "# Roadmap\n\nWhat ships next, in order.\n\n## Now\n\n- **Files:** preview the selected file beside the list\n- Open a folder in `Terminal`\n\n## Next\n\n1. Search inside documents\n2. Saved searches\n\n> Keep every keystroke under a frame.\n\n```sh\n./scripts/build.sh\n```\n")
+        FilePaneKind.Code | FilePaneKind.Sniff => ("Source Code", "/// Greets each guest by name.\nfn greet(names: Vec<str>) {\n    for name in names {\n        print(\"Hello, $$name\")\n    }\n}\n")
+        _ => ("Document", "")
+    }
+    FileInfo { size: body.len(), mtime_s: now_s - 7200, stamp: "demo", type_label: label, body }
+}
+
+priv fn file_pane_accept(mut fp: FilePaneState, move info: FileInfo) needs { TextMeasure } {
+    fp.info = info
+    fp.in_flight = false
+    fp.slow = false
+    fp.ready = true
+    if fp.info.status is FileStatus.Ok { file_pane_typeset(mut fp, file_pane_text_rect().w) }
+}
+
+/// Follow the selection: reset on a new file, ask the host once it settles, and take its reply.
+priv fn app_file_pane_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { FilePreviews, TextMeasure, std.sys.Clock } {
+    let row = if st.visible { file_pane_row(st) } else { Option<u64>.None }
+    let Some(i) = row else {
+        if st.file_pane.path.len() > 0 {
+            if st.file_pane.in_flight { let _ = FilePreviews.request(host, 0, "", false) }
+            st.file_pane = FilePaneState { seq: st.file_pane.seq, since_ns: st.file_pane.since_ns }
+        }
+        return ()
+    }
+    if st.rows[i].copy_text != st.file_pane.path {
+        let repeating = now_ns < st.file_pane.since_ns + FILE_PANE_QUIET_NS
+        let path = st.rows[i].copy_text.clone()
+        let kind = file_pane_kind(path, file_pane_row_is_dir(st, i))
+        st.file_pane = FilePaneState { path, kind, seq: st.file_pane.seq + 1, since_ns: now_ns, due_ns: if repeating && !st.headless { now_ns + FILE_PANE_SETTLE_NS } else { now_ns } }
+        st.dirty = true
+    }
+    if st.file_pane.due_ns > 0 && now_ns >= st.file_pane.due_ns {
+        st.file_pane.due_ns = 0
+        if st.demo {
+            let demo = file_pane_demo_info(st.file_pane.path, st.file_pane.kind, now_epoch_s())
+            file_pane_accept(mut st.file_pane, demo)
+            st.dirty = true
+        } else {
+            st.file_pane.in_flight = FilePreviews.request(host, st.file_pane.seq, st.file_pane.path, file_pane_wants_text(st.file_pane.kind))
+            if !st.file_pane.in_flight {
+                // Refused outright (a relative path, no host): the icon and name still show.
+                file_pane_accept(mut st.file_pane, FileInfo { status: FileStatus.Special })
+                st.dirty = true
+            }
+        }
+    }
+    if st.file_pane.in_flight {
+        // A reply to an abandoned request carries an older number.
+        if FileInfo.parse(FilePreviews.read(host)) is .Some(info) && info.seq == st.file_pane.seq {
+            file_pane_accept(mut st.file_pane, info)
+            st.dirty = true
+        } else if !st.file_pane.slow && now_ns >= st.file_pane.since_ns + FILE_PANE_SLOW_NS {
+            st.file_pane.slow = true
+            st.dirty = true
+        }
+    }
+}
+
+/// Wake for the settle delay and the "Loading…" note. The host's own tick announces a reply.
+@budget(max_heap_allocs: 0)
+priv fn file_pane_wait_ms(st: LauncherState, base_ms: u64, now_ns: u64) -> u64 {
+    if !st.visible { return base_ms }
+    let due = if st.file_pane.due_ns > 0 { st.file_pane.due_ns } else if st.file_pane.in_flight && !st.file_pane.slow { st.file_pane.since_ns + FILE_PANE_SLOW_NS } else { return base_ms }
+    if now_ns >= due { 1 } else { std.num.min(base_ms, (due - now_ns + 999_999) / 1_000_000) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn file_pane_max_scroll(fp: FilePaneState) -> f32 {
+    std.num.max(fp.doc_h - file_pane_text_rect().h, 0.0)
+}
+
+/// Scroll the preview text to `y`. Returns true when the pane can scroll at all.
+priv fn app_file_pane_scroll_to(mut st: LauncherState, y: f32, now_ns: u64) -> bool {
+    let max_y = file_pane_max_scroll(st.file_pane)
+    if max_y <= 0.0 { return false }
+    st.file_pane.scroll_y = std.num.clamp(y, 0.0, max_y)
+    st.input.scroll_last_ns = now_ns
+    st.dirty = true
+    true
+}

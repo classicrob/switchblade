@@ -15,7 +15,7 @@ priv fn mode_scrollbar_x(mode: ViewMode) -> f32 {
 }
 
 priv fn app_scrollbar_x(st: LauncherState) -> f32 {
-    if ql_picker_open(st) { PANEL_W - SCROLLBAR_X_INSET } else { mode_scrollbar_x(st.mode) }
+    if ql_picker_open(st) { PANEL_W - SCROLLBAR_X_INSET } else if file_pane_shown(st) { CLIP_SPLIT_X - SCROLLBAR_X_INSET } else { mode_scrollbar_x(st.mode) }
 }
 
 /// The row of list `lv` under (`px`, `py`) at scroll `scroll_y`; rows reach to 8 pt from the panel's sides.
@@ -26,6 +26,12 @@ priv fn hit_test_list_row(lv: ListViewport, px: f32, py: f32, scroll_y: f32) -> 
 
 priv fn hit_test_row(px: f32, py: f32, scroll_y: f32, row_count: u64) -> Option<u64> {
     hit_test_list_row(root_list_viewport(row_count), px, py, scroll_y)
+}
+
+/// The Root row under the pointer: the left column while Files shows its preview, else the full width.
+priv fn hit_test_root_row(st: LauncherState, px: f32, py: f32) -> Option<u64> {
+    let lv = root_viewport(st)
+    if file_pane_shown(st) { hit_test_split_list_row(lv, SPLIT_ROW_RIGHT, px, py, st.scroll_y) } else { hit_test_list_row(lv, px, py, st.scroll_y) }
 }
 
 /// The glass preset pill in the Root footer, drawn only while the Knobs panel is open.
@@ -488,6 +494,8 @@ priv fn view_emit_root_body(
             view_emit_stock_card(mut vs, glass, rows[0], stock_q, stock_range, full_clip)
         } else if screenshots_is_grid(st) {
             view_emit_screenshots_grid(mut vs, st, rows, lv, selected, scroll_y, glass, actions.open, full_clip)
+        } else if file_pane_shown(st) {
+            view_emit_files_split(mut vs, st, lv, scroll_y, opts.cmd_held && !opts.knobs_open, now_s, full_clip)
         } else {
             let grouped = root_groups_pins(lv)
             let (flip_f, flip_moving) = RootRowFlip.eval(mut vs.row_flip, t_ns)

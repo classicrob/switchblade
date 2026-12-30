@@ -194,10 +194,11 @@ priv fn abi_seam_files() -> Vec<str> {
         "host_surface.blood", "ui_helpers.blood",
         "http_service.blood", "clipboard_service.blood", "apps_service.blood",
         "windows_service.blood", "store_service.blood", "notify_service.blood",
-        "shell_service.blood", "input_service.blood", "calendar_service.blood",
+        "shell_service.blood", "file_previews_service.blood", "input_service.blood", "calendar_service.blood",
         "contacts_service.blood", "tabs_service.blood", "devices_service.blood",
         "system_service.blood", "lookup_service.blood", "extensions_service.blood",
         "updater_service.blood", "panel_service.blood", "control_service.blood",
+        "file_previews_service.blood",
     ]
 }
 
@@ -313,6 +314,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_THUMB_CARD", code: switchblade_host.THUMB_CARD.to_i32() },
             AbiCode { name: "SWITCHBLADE_THUMB_PREVIEW", code: switchblade_host.THUMB_PREVIEW.to_i32() },
             AbiCode { name: "SWITCHBLADE_THUMB_CONTACT", code: switchblade_host.THUMB_CONTACT.to_i32() },
+            AbiCode { name: "SWITCHBLADE_THUMB_FILE", code: switchblade_host.THUMB_FILE.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_QUIT", code: switchblade_host.APP_OP_QUIT.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_FORCE_QUIT", code: switchblade_host.APP_OP_FORCE_QUIT.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_RESTART", code: switchblade_host.APP_OP_RESTART.to_i32() },
@@ -355,7 +357,7 @@ test "switchblade_abi.h declares every switchblade_mac symbol the DesktopHost se
         let abi: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
         let host: str = std.sys.Fs.read_text("libs/switchblade_host/host.blood")?
         let ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert ops.len() == 178
+        assert ops.len() == 180
         for op in ops { assert abi.contains(" ${op.symbol}(") }
     }
 }
@@ -371,7 +373,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let desktop_m: str = abi_read_host_mac("desktop", true)?
         let c_ops: Vec<AbiSignature> = abi_c_signatures(abi, "switchblade_mac_")
         let blood_ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert blood_ops.len() == 178
+        assert blood_ops.len() == 180
         assert std.text.count(host, "= \"switchblade_mac_") == blood_ops.len()
         assert c_ops.len() == blood_ops.len()
         for i in 0..blood_ops.len() {

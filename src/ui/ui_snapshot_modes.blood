@@ -290,11 +290,15 @@ priv fn ui_emit_mode_elements(
                 return ()
             }
             let lv = root_viewport(st)
+            let split = file_pane_shown(st)
+            if split && file_pane_row(st) is .Some(pi) {
+                els.push(UiElement { ref_id: "files:preview", role: UiRole.Button, label: "Preview", value: if st.redacts_private() { "" } else { st.rows[pi].title.clone() }, rect: file_pane_card_rect() })
+            }
             ui_emit_sections(lv, st.scroll_y, mut els)
             let row_n = std.num.min(lv.count, st.rows.len())
             for i: u64 in 0..row_n {
                 let r = st.rows[i]
-                let rect = ui_lv_row_rect(lv, st.scroll_y, i, ROW_PILL_W)
+                let rect = ui_lv_row_rect(lv, st.scroll_y, i, if split { SPLIT_ROW_W } else { ROW_PILL_W })
                 let redact_r = redact_clip && (r.kind is DisplayRowKind.Clipboard || r.kind is DisplayRowKind.Contact || r.kind is DisplayRowKind.Bookmark || r.kind is DisplayRowKind.Snippet || r.kind is DisplayRowKind.OpenCodeSession || (r.sensitive && !(r.kind is DisplayRowKind.Extension)) || row_transform_pastes(r))
                 let mask = if r.kind is DisplayRowKind.Contact { REDACTED_CONTACT } else { REDACTED_CLIP }
                 let lbl = if redact_r { mask } else { r.title.clone() }

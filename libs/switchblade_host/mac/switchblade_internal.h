@@ -50,6 +50,13 @@ uint64_t               switchblade_thumbs_resolve(SwitchbladeThumbCache *tc, uin
 uint64_t               switchblade_thumbs_evict(SwitchbladeThumbCache *tc, const uint8_t *path, uint64_t path_len);
 void                   switchblade_thumbs_destroy(SwitchbladeThumbCache *tc);
 
+// Files preview pixels (file_preview_mac.m), cached by thumb_mac.m as SWITCHBLADE_THUMB_FILE.
+typedef struct {
+    float w_pt, h_pt, scale, radius_pt;
+} SwitchbladeFileStage;
+// Premultiplied RGBA8 the caller frees; blocks, and gives up early once stale() is true.
+uint8_t *switchblade_file_preview_raster(NSString *path, SwitchbladeFileStage stage, bool (^stale)(void), uint16_t *out_w, uint16_t *out_h);
+
 // System helpers (sys_mac.m, sys_media_mac.m, sys_schedule_mac.m).
 typedef void (*Gui2ColorPickCb)(void *ctx, bool picked, uint8_t r, uint8_t g, uint8_t b);
 typedef void (*Gui2QuickLookCloseCb)(void *ctx);

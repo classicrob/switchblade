@@ -143,7 +143,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let t_files0 = std.sys.Clock.now()
     let idx = if early_quit || defer_file_index || bg_file_index {
         SearchIndex.from_entries([])
-    } else if offscreen {
+    } else if offscreen && (options.demo || custom_roots.len() == 0) {
         SearchIndex.from_entries(demo_file_entries())
     } else {
         index_files_soa_configured(user_home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, FileIgnoreFilter.from_overrides(overrides, platform), overrides.file_include_folders)

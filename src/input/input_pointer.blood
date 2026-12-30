@@ -374,7 +374,9 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                     if hit_test_screenshot_tile(px, py, st.scroll_y, st.rows.len()) is .Some(row_i) {
                         app_activate_root_row(mut st, mut vs, host, row_i, (mods & MOD_CMD) != 0, now_ns)
                     }
-                } else if hit_test_list_row(root_viewport(st), px, py, st.scroll_y) is .Some(row_i) {
+                } else if file_pane_row(st) is .Some(row_i) && file_pane_card_rect().contains(px, py) {
+                    app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.QuickLook, now_ns)
+                } else if hit_test_root_row(st, px, py) is .Some(row_i) {
                     // A row that can be dragged waits for the release to act.
                     let cmd = (mods & MOD_CMD) != 0
                     if !app_pin_drag_press(mut st, mut vs, row_i, py, cmd, now_ns) { app_activate_root_row(mut st, mut vs, host, row_i, cmd, now_ns) }

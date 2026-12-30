@@ -177,6 +177,8 @@ priv fn root_viewport(st: LauncherState) -> ListViewport {
         let lv = root_list_viewport_ex(0, false)
         lv.h = 0.0
         lv
+    } else if file_pane_shown(st) {
+        root_list_viewport(st.rows.len())
     } else {
         let lv = root_list_viewport_ex(st.rows.len(), st.live.root_widgets.len() > 0)
         let shape = root_list_shape(st)

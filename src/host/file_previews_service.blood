@@ -1,0 +1,30 @@
+/// Swappable loader behind the Files preview pane: a bounded text head and metadata for one file,
+/// read off the main thread. Pixels take the thumbnail path (`ICON_FILE_PREVIEW`) instead.
+namespace switchblade
+
+/// One request at a time: a newer `seq` abandons the older one, and 0 cancels.
+pub service FilePreviews {
+    fn request(host: HostHandle, seq: u64, path: str, want_text: bool) -> bool
+    /// Takes the finished reply (`FileInfo.parse`), or "" while none is ready.
+    fn read(host: HostHandle) -> str
+}
+
+/// Text head (32 KiB, doubled for legacy encodings that widen in UTF-8) plus the header line.
+priv const FILE_PREVIEW_READ_CAP: u64 = 69_632
+
+pub layer FilePreviews.Live: FilePreviews needs { switchblade_host.DesktopHost } {
+    fn request(host: HostHandle, seq: u64, path: str, want_text: bool) -> bool {
+        if host.raw == 0 { return false }
+        let b = std.bytes.of_str(path)
+        switchblade_host.DesktopHost.file_preview_request(host.raw, seq, b.view_of(), if want_text { 1 } else { 0 }) != 0
+    }
+
+    fn read(host: HostHandle) -> str {
+        if host.raw == 0 { return "" }
+        provide { Arena } {
+            let buf: [u8] = std.slice.new<u8>(FILE_PREVIEW_READ_CAP, 0)
+            let n = switchblade_host.DesktopHost.file_preview_read(host.raw, mut buf)
+            host_bytes_to_str(buf, n, false)
+        }
+    }
+}

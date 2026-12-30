@@ -46,6 +46,7 @@ pub enum ScrollbarTarget {
     PluginForm,
     ScriptOutput,
     WhatsNew,
+    FilePreview,
 }
 
 /// Active pointer drag on an overlay scrollbar thumb or track.
@@ -152,6 +153,8 @@ priv fn app_scrollbar_target(st: LauncherState, track_x: f32) -> Option<Scrollba
         if st.chat.picker.open { .None } else { .Some(ScrollbarTarget.Chat) }
     } else if st.mode is ViewMode.Root && st.overlay.dev_inspect.open {
         .Some(if track_x >= CLIP_SPLIT_X { ScrollbarTarget.DevInspectBody } else { ScrollbarTarget.DevInspectList })
+    } else if file_pane_shown(st) && track_x >= CLIP_SPLIT_X {
+        .Some(ScrollbarTarget.FilePreview)
     } else if st.mode is ViewMode.Plugin {
         if plugin_scroll_blocked(st.live.plugin) { return .None }
         match st.live.plugin.view {
@@ -180,6 +183,7 @@ priv fn app_scrollbar_drag_valid(st: LauncherState, vs: LauncherViewState) -> bo
         ScrollbarTarget.Timers => st.mode is ViewMode.Timers
         ScrollbarTarget.Chat => st.mode is ViewMode.Chat && !st.chat.picker.open
         ScrollbarTarget.DevInspectList | ScrollbarTarget.DevInspectBody => st.mode is ViewMode.Root && st.overlay.dev_inspect.open
+        ScrollbarTarget.FilePreview => file_pane_shown(st)
         ScrollbarTarget.PluginDetail => st.mode is ViewMode.Plugin && !plugin_scroll_blocked(st.live.plugin) && (st.live.plugin.view is .Detail(_) || plugin_shows_split(st.live.plugin))
         ScrollbarTarget.PluginForm => st.mode is ViewMode.Plugin && !plugin_scroll_blocked(st.live.plugin) && (st.live.plugin.view is .Form(_))
         ScrollbarTarget.ModeList => !settings_has_page(st) && !(st.mode is ViewMode.Root && st.overlay.dev_inspect.open) && (app_list_viewport(st) is .Some)
@@ -218,6 +222,10 @@ priv fn app_scrollbar_apply(mut st: LauncherState, mut vs: LauncherViewState, dr
             if max_s <= 0.0 { return false }
             let y = scrollbar_scroll_for_thumb_y(drag.track_top, drag.track_h, drag.thumb_h, max_s, thumb_y)
             app_whats_new_set_scroll(mut st, y, now_ns)
+        }
+        ScrollbarTarget.FilePreview => {
+            let y = scrollbar_scroll_for_thumb_y(drag.track_top, drag.track_h, drag.thumb_h, file_pane_max_scroll(st.file_pane), thumb_y)
+            if !app_file_pane_scroll_to(mut st, y, now_ns) { return false }
         }
         ScrollbarTarget.Timers => {
             let max_s = timers_max_scroll(st.live.timers.items.len())

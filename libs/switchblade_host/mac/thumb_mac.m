@@ -15,25 +15,6 @@
 
 #include "thumb_cache.h"
 
-// Converts premultiplied RGBA8 (from CGBitmapContext kCGImageAlphaPremultipliedLast) to straight-alpha RGBA8.
-static void unpremultiply_rgba8(uint8_t *rgba, uint32_t w, uint32_t h) {
-    size_t n = (size_t)w * (size_t)h;
-    for (size_t i = 0; i < n; i++) {
-        uint8_t *px = rgba + i * 4u;
-        uint8_t a = px[3];
-        if (a == 0u) {
-            px[0] = 0u; px[1] = 0u; px[2] = 0u;
-        } else if (a < 255u) {
-            uint32_t r = ((uint32_t)px[0] * 255u + (uint32_t)(a >> 1)) / (uint32_t)a;
-            uint32_t g = ((uint32_t)px[1] * 255u + (uint32_t)(a >> 1)) / (uint32_t)a;
-            uint32_t b = ((uint32_t)px[2] * 255u + (uint32_t)(a >> 1)) / (uint32_t)a;
-            px[0] = (uint8_t)(r > 255u ? 255u : r);
-            px[1] = (uint8_t)(g > 255u ? 255u : g);
-            px[2] = (uint8_t)(b > 255u ? 255u : b);
-        }
-    }
-}
-
 static NSString *favicon_sanitize_host(NSString *raw) {
     if (raw.length == 0 || raw.length > 180) return nil;
     NSMutableString *out = [NSMutableString stringWithCapacity:raw.length];
@@ -418,7 +399,7 @@ static uint8_t *decode_thumb_straight_rgba(
     return rgba;
 }
 
-static void commit_ready_thumb(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash, uint16_t w, uint16_t h, uint8_t *rgba) {
+static void commit_ready(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash, uint16_t w, uint16_t h, bool file, uint8_t *rgba) {
     bool wake = false;
     uint8_t *dropped = NULL;
     pthread_mutex_lock(&tc->mu);
@@ -435,7 +416,7 @@ static void commit_ready_thumb(SwitchbladeThumbCache *tc, uint64_t key, uint64_t
                 tc->ready_count = THUMB_READY_CAP - 1u;
             }
             tc->ready[tc->ready_count++] = (ReadyThumb){
-                .key = key, .path_hash = phash, .w = w, .h = h, .rgba = rgba,
+                .key = key, .path_hash = phash, .w = w, .h = h, .file = file, .rgba = rgba,
             };
             rgba = NULL;
             wake = true;
@@ -450,6 +431,10 @@ static void commit_ready_thumb(SwitchbladeThumbCache *tc, uint64_t key, uint64_t
     if (wake && tc->host != 0) {
         (void)blood_ui_post_event(tc->host, SWITCHBLADE_EV_TICK, 0u, SWITCHBLADE_TICK_ANIMATION, 0);
     }
+}
+
+static void commit_ready_thumb(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash, uint16_t w, uint16_t h, uint8_t *rgba) {
+    commit_ready(tc, key, phash, w, h, false, rgba);
 }
 
 static bool thumb_is_demo_process(void) {
@@ -470,6 +455,7 @@ SwitchbladeThumbCache *switchblade_thumbs_create(uint64_t host, bool headless) {
     atomic_init(&tc->shutdown, false);
     pthread_mutex_init(&tc->mu, NULL);
     tc->q = g2_serial_queue("com.kitlangton.switchblade.thumbs", QOS_CLASS_USER_INITIATED);
+    tc->file_q = g2_serial_queue("com.kitlangton.switchblade.file-thumbs", QOS_CLASS_USER_INITIATED);
     tc->favicon_grp = dispatch_group_create();
     if (!tc->no_network) {
         NSOperationQueue *oq = [[NSOperationQueue alloc] init];
@@ -485,6 +471,8 @@ SwitchbladeThumbCache *switchblade_thumbs_create(uint64_t host, bool headless) {
     }
     return tc;
 }
+
+#include "thumb_file.h"
 
 void switchblade_thumbs_sync(SwitchbladeThumbCache *tc) {
     if (!tc || tc->host == 0) return;
@@ -503,7 +491,8 @@ void switchblade_thumbs_sync(SwitchbladeThumbCache *tc) {
         pthread_mutex_unlock(&tc->mu);
         if (!have) break;
         if (rt.rgba && rt.w > 0 && rt.h > 0 && current_thumb(rt.key, generation)) {
-            (void)upload_into_cache(tc, rt.key, rt.path_hash, rt.w, rt.h, rt.rgba);
+            if (rt.file) upload_file_preview(tc, rt.key, rt.path_hash, rt.w, rt.h, rt.rgba);
+            else (void)upload_into_cache(tc, rt.key, rt.path_hash, rt.w, rt.h, rt.rgba);
         }
         free(rt.rgba);
     }
@@ -550,7 +539,7 @@ uint64_t switchblade_thumbs_resolve(
         }
         pw = (uint16_t)rw;
         ph = (uint16_t)rh;
-    } else if (kind == SWITCHBLADE_THUMB_PREVIEW) {
+    } else if (kind == SWITCHBLADE_THUMB_PREVIEW || kind == SWITCHBLADE_THUMB_FILE) {
         pw = (uint16_t)fmaxf(16.0f, fminf(4096.0f, roundf(w_pt)));
         ph = (uint16_t)fmaxf(16.0f, fminf(4096.0f, roundf(h_pt)));
     } else {
@@ -563,6 +552,11 @@ uint64_t switchblade_thumbs_resolve(
             tc->slots[i].lru_seq = ++tc->lru_clock;
             return (uint64_t)(i + 1u) | ((uint64_t)tc->slots[i].w << 32) | ((uint64_t)tc->slots[i].h << 48);
         }
+    }
+
+    if (kind == SWITCHBLADE_THUMB_FILE) {
+        SwitchbladeFileStage stage = { .w_pt = w_pt, .h_pt = h_pt, .scale = sc, .radius_pt = (float)rad_key / 16.0f };
+        return resolve_file_preview(tc, key, spec, spec_len, stage);
     }
 
     if (kind == SWITCHBLADE_THUMB_FAVICON && tc->no_network) {
@@ -775,6 +769,10 @@ void switchblade_thumbs_destroy(SwitchbladeThumbCache *tc) {
     } else if (tc->favicon_sess) {
         [tc->favicon_sess invalidateAndCancel];
         tc->favicon_sess = nil;
+    }
+    if (tc->file_q) {
+        dispatch_sync(tc->file_q, ^{});
+        tc->file_q = nil;
     }
     if (tc->favicon_grp) {
         dispatch_group_wait(tc->favicon_grp, DISPATCH_TIME_FOREVER);

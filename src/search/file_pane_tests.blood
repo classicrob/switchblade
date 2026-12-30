@@ -1,0 +1,208 @@
+/// The Files preview pane: format routing, host replies, settling, layout, scrolling and typesetting.
+namespace switchblade
+
+/// Answers request 3 only, so an older or newer selection must keep waiting.
+priv layer FilePreviewsThird: FilePreviews {
+    fn request(host: HostHandle, seq: u64, path: str, want_text: bool) -> bool { let _ = host; let _ = seq; let _ = path; let _ = want_text; true }
+    fn read(host: HostHandle) -> str { let _ = host; "3\tok\t12\t1700000000\t77\t0\t0\t0\t0\t0\tText\nhello\nthere\n" }
+}
+
+priv fn fpt_files(n: u64) -> LauncherState {
+    let st = test_launcher(ViewMode.Root, true)
+    st.platform = Platform.MacOS
+    st.visible = true
+    st.scope = SearchScope.Files
+    for i: u64 in 0..n {
+        let e = new_entry_prelowered("note$i.md", "note$i.md", IndexDir { path: "/Users/demo/Documents", lower: "~/documents", disp: "~/Documents" }, false, 2)
+        st.rows.push(row_from_entry_rc(e, EntryId { raw: 9999 }, "file:/Users/demo/Documents/note$i.md", false, RankReceipt {}))
+    }
+    st
+}
+
+priv fn fpt_text(doc: Vec<DocItem>) -> str {
+    let out: str = ""
+    for it in doc {
+        if it is .Text { text, .. } { out.push(text); out.push("|") }
+    }
+    out
+}
+
+test "files route to a picture, Markdown, code, folder, sniff or plain preview" {
+    assert file_pane_kind("/a/Shot.PNG", false) is FilePaneKind.Picture
+    assert file_pane_kind("/a/logo.svg", false) is FilePaneKind.Picture
+    assert file_pane_kind("/a/page.html", false) is FilePaneKind.Picture
+    assert file_pane_kind("/a/clip.mov", false) is FilePaneKind.Picture
+    assert file_pane_kind("/a/clip.mkv", false) is FilePaneKind.Picture
+    assert file_pane_kind("/a/paper.pdf", false) is FilePaneKind.Picture
+    assert file_pane_kind("/a/README.md", false) is FilePaneKind.Markdown
+    assert file_pane_kind("/a/main.ts", false) is FilePaneKind.Code
+    assert file_pane_kind("/a/data.json", false) is FilePaneKind.Code
+    assert file_pane_kind("/a/Makefile", false) is FilePaneKind.Sniff
+    assert file_pane_kind("/a/x.unknown", false) is FilePaneKind.Sniff
+    assert file_pane_kind("/a/x.zip", false) is FilePaneKind.Plain
+    assert file_pane_kind("/a/photos.png", true) is FilePaneKind.Folder
+    assert !file_pane_wants_text(FilePaneKind.Picture) && file_pane_wants_text(FilePaneKind.Sniff)
+}
+
+test "a preview reply keeps its body verbatim and a malformed one is refused" {
+    let ok = FileInfo.parse("4\tok\t2048\t1700000000\t9\t1920\t1080\t42000\t0\t1\tMPEG-4 movie\nline one\n\ttabbed\n") ?? FileInfo {}
+    assert ok.seq == 4 && ok.size == 2048 && ok.w == 1920 && ok.h == 1080 && ok.ms == 42000 && ok.truncated
+    assert ok.type_label == "MPEG-4 movie" && ok.body == "line one\n\ttabbed\n"
+    let cloud = FileInfo.parse("1\tcloud\t0\t0\t0\t0\t0\t0\t0\t0\t\n") ?? FileInfo {}
+    assert cloud.status is FileStatus.Cloud && file_pane_note(cloud.status).len() > 0
+    assert FileInfo.parse("") is .None
+    assert FileInfo.parse("no newline") is .None
+    assert FileInfo.parse("1\tok\n") is .None
+    assert FileInfo.parse("x\tok\t0\t0\t0\t0\t0\t0\t0\t0\t\n") is .None
+}
+
+test "front matter is dropped, an unclosed one is kept, and long text is cut at a line" {
+    assert file_pane_strip_front_matter("---\ntitle: A\n---\n# Hi\n") == "# Hi\n"
+    assert file_pane_strip_front_matter("---\r\na: 1\r\n---\r\nBody") == "Body"
+    assert file_pane_strip_front_matter("---\nnever closed\n") == "---\nnever closed\n"
+    assert file_pane_strip_front_matter("# Hi\n---\n") == "# Hi\n---\n"
+    let (head, cut) = file_pane_head("a\nb\nc\n", 2)
+    assert head == "a\nb" && cut
+    let (all, more) = file_pane_head("a\nb\n", 2)
+    assert all == "a\nb" && !more
+    assert file_pane_line_count("") == 0 && file_pane_line_count("a") == 1 && file_pane_line_count("a\nb\n") == 2
+}
+
+test "file facts read as a date, a running time and the one detail its kind has" {
+    // 2026-12-30 07:31 UTC, in New York.
+    let now: i64 = 1_798_615_860
+    let tz: i64 = -5 * 3600
+    assert file_pane_date(now, now, tz) == "Today at 2:31 AM"
+    assert file_pane_date(now - 86400, now, tz) == "Yesterday at 2:31 AM"
+    assert file_pane_date(now - 3 * 86400, now, tz) == "Dec 27, 2026 at 2:31 AM"
+    assert file_pane_duration(400) == "0:00" && file_pane_duration(42_000) == "0:42" && file_pane_duration(3_723_000) == "1:02:03"
+    assert file_pane_detail(FilePaneState { kind: FilePaneKind.Picture, info: FileInfo { w: 1920, h: 1080, ms: 42_000 } }) == .Some(("Duration", "0:42 · 1920 × 1080"))
+    assert file_pane_detail(FilePaneState { kind: FilePaneKind.Picture, info: FileInfo { w: 64, h: 32 } }) == .Some(("Dimensions", "64 × 32"))
+    assert file_pane_detail(FilePaneState { kind: FilePaneKind.Picture, info: FileInfo { count: 3 } }) == .Some(("Pages", "3"))
+    assert file_pane_detail(FilePaneState { kind: FilePaneKind.Folder, info: FileInfo { count: 1 } }) == .Some(("Contains", "1 item"))
+    assert file_pane_detail(FilePaneState {}) is .None
+    assert file_pane_type_label(FilePaneState { path: "/a/x.mkv" }, "File") == "MKV file"
+    assert file_pane_type_label(FilePaneState { path: "/a/x.ts" }, "TypeScript") == "TypeScript"
+}
+
+test "the split shows only for macOS Files results, at full height even with the compact launcher on" {
+    let st = fpt_files(2)
+    assert file_pane_shown(st) && file_pane_row(st) == .Some(0)
+    st.overrides.labs_focused_search = true
+    assert !focused_compact(st) && app_target_panel_height(st) == PANEL_H && file_pane_shown(st)
+    st.screenshots.active = true
+    assert !file_pane_shown(st)
+    st.screenshots.active = false
+    st.scope = SearchScope.Root
+    assert !file_pane_shown(st)
+    st.scope = SearchScope.Files
+    st.platform = Platform.Linux
+    assert !file_pane_shown(st)
+    st.platform = Platform.MacOS
+    st.rows = []
+    assert !file_pane_shown(st)
+}
+
+test "the preview column never selects a row, and the list scrolls beside the divider" {
+    let st = fpt_files(30)
+    let y = LIST_TOP + ROW_H * 0.5
+    assert hit_test_root_row(st, 40.0, y) == .Some(0)
+    assert hit_test_root_row(st, SPLIT_DETAIL_X + 40.0, y) is .None
+    assert app_scrollbar_x(st) < CLIP_SPLIT_X
+    assert root_viewport(st).row_h == ROW_H
+    st.scope = SearchScope.Root
+    assert hit_test_root_row(st, SPLIT_DETAIL_X + 40.0, LIST_TOP + SECTION_HEADER_H + 20.0) is .Some
+}
+
+test "a lone selection loads at once, a held arrow key waits, and only the newest reply lands" {
+    provide { AppTest } {
+        provide { FilePreviewsThird, std.sys.Host } {
+            let host = HostHandle { raw: 0 }
+            let st = fpt_files(4)
+            st.demo = false
+            st.headless = false
+            let t: u64 = 10_000_000_000
+            app_file_pane_tick(mut st, host, t)
+            // The canned reply is number 3, so the first file keeps waiting for its own.
+            assert st.file_pane.seq == 1 && st.file_pane.in_flight && !st.file_pane.ready
+            assert file_pane_wait_ms(st, 60_000, t) == 400
+            app_file_pane_tick(mut st, host, t + FILE_PANE_SLOW_NS)
+            assert st.file_pane.slow && file_pane_wait_ms(st, 60_000, t + FILE_PANE_SLOW_NS) == 60_000
+
+            st.selected = 1
+            app_file_pane_tick(mut st, host, t + 1_000_000_000)
+            assert st.file_pane.seq == 2 && st.file_pane.in_flight && !st.file_pane.slow
+            st.selected = 2
+            let held = t + 1_030_000_000
+            app_file_pane_tick(mut st, host, held)
+            assert st.file_pane.seq == 3 && !st.file_pane.in_flight && !st.file_pane.ready
+            assert file_pane_wait_ms(st, 60_000, held) == 70
+            app_file_pane_tick(mut st, host, held + FILE_PANE_SETTLE_NS)
+            assert st.file_pane.ready && !st.file_pane.in_flight && st.file_pane.lines == 2
+            assert st.file_pane.info.type_label == "Text" && st.file_pane.info.body == ""
+
+            // A refused request settles on the icon instead of waiting forever.
+            provide { FilePreviews.None } {
+                st.selected = 3
+                app_file_pane_tick(mut st, host, held + 900_000_000)
+                assert st.file_pane.ready && !st.file_pane.in_flight && st.file_pane.info.status is FileStatus.Special
+            }
+
+            // Hiding the panel drops the text from memory.
+            st.visible = false
+            app_file_pane_tick(mut st, host, held + 1_000_000_000)
+            assert st.file_pane.path == "" && st.file_pane.doc.len() == 0
+        }
+    }
+}
+
+test "demo previews come from canned text and scroll only as far as the text goes" {
+    provide { AppTest, std.sys.Host } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = fpt_files(2)
+        app_file_pane_tick(mut st, host, 1_000)
+        assert st.file_pane.ready && fpt_text(st.file_pane.doc).contains("Roadmap|")
+        let max_y = file_pane_max_scroll(st.file_pane)
+        assert max_y > 0.0
+        vs.ptr_in = true
+        vs.ptr_x = SPLIT_DETAIL_X + 20.0
+        vs.ptr_y = 120.0
+        app_handle_scroll(mut st, mut vs, -30.0, 2_000)
+        assert st.file_pane.scroll_y == 30.0 && st.scroll_y == 0.0
+        app_handle_scroll(mut st, mut vs, -5000.0, 3_000)
+        assert st.file_pane.scroll_y == max_y
+        // Another file starts at the top.
+        st.selected = 1
+        app_file_pane_tick(mut st, host, 4_000)
+        assert st.file_pane.scroll_y == 0.0
+    }
+}
+
+test "Markdown tables become columns, except inside a code fence" {
+    provide { TextMeasure.Fixed } {
+        let fp = FilePaneState { path: "/a/t.md", kind: FilePaneKind.Markdown, info: FileInfo { body: "Intro\n\n| Name | **Role** |\n|:--|--:|\n| Ana | Demo |\n\nAfter\n\n```\n| x | y |\n|---|---|\n```\n" } }
+        file_pane_typeset(mut fp, 360.0)
+        let text = fpt_text(fp.doc)
+        assert text.contains("Name|Role|Ana|Demo|After|")
+        assert text.contains("---")
+        for it in fp.doc {
+            if it is .Text { rect, .. } { assert rect.x >= 0.0 && rect.right() <= 372.0 && rect.bottom() <= fp.doc_h + 0.5 }
+        }
+    }
+    assert file_pane_table_rule("|---|:-:|") && !file_pane_table_rule("| a | b |") && !file_pane_table_rule("---")
+}
+
+test "folders list their items and a cut file says where the preview ends" {
+    provide { TextMeasure.Fixed } {
+        let dir = FilePaneState { path: "/a/Trip", kind: FilePaneKind.Folder, info: FileInfo { count: 2, body: "Photos/\nplan.md\n" } }
+        file_pane_typeset(mut dir, 360.0)
+        assert fpt_text(dir.doc) == "Photos|plan.md|"
+        let log = FilePaneState { path: "/a/x.log", kind: FilePaneKind.Code, info: FileInfo { truncated: true, body: "for 12 items" } }
+        file_pane_typeset(mut log, 360.0)
+        assert fpt_text(log.doc) == "for 12 items|Preview ends here|"
+        let empty = FilePaneState { path: "/a/e.txt", kind: FilePaneKind.Code }
+        file_pane_typeset(mut empty, 360.0)
+        assert empty.doc.len() == 0
+    }
+}

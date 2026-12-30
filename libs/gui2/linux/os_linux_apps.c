@@ -710,6 +710,16 @@ uint64_t switchblade_mac_scan_apps(const uint8_t *cache_path, uint64_t cache_len
 
 uint64_t switchblade_mac_quicklook(uint64_t host, const uint8_t *p, uint64_t pl) { (void)host; return switchblade_mac_open_url(p, pl); }
 
+uint64_t switchblade_mac_file_preview_request(uint64_t host, uint64_t seq, const uint8_t *path, uint64_t path_len, uint64_t want_text) {
+    (void)host; (void)seq; (void)path; (void)path_len; (void)want_text;
+    return 0u;
+}
+
+uint64_t switchblade_mac_file_preview_read(uint64_t host, uint8_t *buf, uint64_t cap) {
+    (void)host; (void)buf; (void)cap;
+    return 0u;
+}
+
 uint64_t switchblade_mac_apps_for_file(const uint8_t *path, uint64_t path_len, uint8_t *out, uint64_t out_cap) {
     (void)path; (void)path_len; (void)out; (void)out_cap;
     return 0u;

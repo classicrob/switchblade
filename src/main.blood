@@ -76,6 +76,8 @@ pub struct LauncherState {
     /// Continuous list scroll in points (Root, Clipboard, Processes, Schedule, Emoji rows).
     pub scroll_y: f32 = 0.0
     pub rows: Vec<DisplayRow> = []
+    /// The Files preview pane beside the results.
+    pub file_pane: FilePaneState = FilePaneState {}
 
     // Cohesive domain sub-states
     pub rt: HostRuntimeState = HostRuntimeState {}
@@ -186,7 +188,7 @@ priv fn app_hit_mode_row(st: LauncherState, px: f32, py: f32) -> Option<u64> {
         ViewMode.Emoji => if st.overlay.combo_ed.open { .None } else { hit_test_emoji_tile(px, py, st.scroll_y, st.catalog.emoji_hits.len(), emoji_draft_active(st)) }
         ViewMode.Clipboard => if st.overlay.paste_deck.open { .None } else { hit_test_clip_row(px, py, st.scroll_y, st.input.clip_indices.len()) }
         ViewMode.Schedule => hit_test_list_row(sched_viewport(st.live.schedule), px, py, st.scroll_y)
-        ViewMode.Root => if st.overlay.dev_inspect.open { app_hit_dev_inspect_row(st, px, py) } else if screenshots_is_grid(st) { hit_test_screenshot_tile(px, py, st.scroll_y, st.rows.len()) } else { hit_test_list_row(root_viewport(st), px, py, st.scroll_y) }
+        ViewMode.Root => if st.overlay.dev_inspect.open { app_hit_dev_inspect_row(st, px, py) } else if screenshots_is_grid(st) { hit_test_screenshot_tile(px, py, st.scroll_y, st.rows.len()) } else { hit_test_root_row(st, px, py) }
         ViewMode.Widgets => hit_test_widget_row(px, py, st.scroll_y, widget_row_count(st))
         ViewMode.Processes => hit_test_row(px, py, st.scroll_y, st.live.proc_indices.len())
         ViewMode.Audio => hit_test_list_row(audio_viewport(st.live.audio, st.query), px, py, st.scroll_y)
@@ -583,6 +585,7 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     // Drain the whole batch first: a commit or hide at the deadline wins over the wake.
     if st.live.translator.due_ns > 0 { app_tr_tick(mut st, host, latest_t) }
     if st.screenshots.in_flight || st.screenshots.due_ns > 0 { app_screenshots_tick(mut st, host, now_epoch_s(), latest_t) }
+    app_file_pane_tick(mut st, host, latest_t)
     app_maybe_fetch_selected_link(mut st, host, latest_t, now_epoch_s())
     app_prefetch_menu_items(mut st, vs.hover_row, host)
     app_chat_check_idle_reset(mut st, host, latest_t)

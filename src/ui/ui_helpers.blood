@@ -262,6 +262,8 @@ priv const ICON_THUMB: u8 = 9
 priv const ICON_CONTACT: u8 = 11
 /// A GIF card thumbnail with a centered play glyph while its image is loading or unavailable.
 priv const ICON_GIF_THUMB: u8 = 12
+/// A Files preview picture (`<stamp>\t<path>`), aspect-fit in its rect, or the file's icon when nothing can draw it.
+priv const ICON_FILE_PREVIEW: u8 = 13
 priv const ICON_OVERLAY: u8 = 128
 
 /// Push one `ui.ImageInst` with explicit normalized `(u0, v0, u1, v1)` UVs and opacity `alpha`.
@@ -367,7 +369,7 @@ priv fn materialize_host_media(
             let cw = ((dims >> 32) & 0xffff_ffff).to_u32()
             let ch = (dims & 0xffff_ffff).to_u32()
             encode_camera_feed(mut fb, rect, clip, cw, ch, ic.weight != 0, ic.rgba[0].to_f32() / 255.0, ic.size_milli.to_f32() / 16.0)
-        } else if base == ICON_FAVICON || base == ICON_THUMB || base == ICON_GIF_THUMB || base == ICON_IMAGE_FILE || base == ICON_CONTACT {
+        } else if base == ICON_FAVICON || base == ICON_THUMB || base == ICON_GIF_THUMB || base == ICON_IMAGE_FILE || base == ICON_CONTACT || base == ICON_FILE_PREVIEW {
             let tv = text.view_of()
             let b0 = ic.byte_off.to_u64()
             let b1 = b0 + ic.byte_len.to_u64()
@@ -375,12 +377,15 @@ priv fn materialize_host_media(
             let tkind = if base == ICON_FAVICON { switchblade_host.THUMB_FAVICON }
                 else if base == ICON_CONTACT { switchblade_host.THUMB_CONTACT }
                 else if base == ICON_THUMB || base == ICON_GIF_THUMB { switchblade_host.THUMB_CARD }
+                else if base == ICON_FILE_PREVIEW { switchblade_host.THUMB_FILE }
                 else if is_stage { switchblade_host.THUMB_PREVIEW }
                 else { switchblade_host.THUMB_MINI }
             let resolved: u64 = if host != 0 && ic.byte_len > 0 && b1 <= tv.len() {
                 switchblade_host.DesktopHost.resolve_thumb(host, tkind, tv[b0..b1], (rect.w * 16.0).to_u64(), (rect.h * 16.0).to_u64(), ic.size_milli.to_u64())
             } else { 0 }
-            if unpack_thumb_handle(resolved) is .Some((img_id, pw, ph)) {
+            if base == ICON_FILE_PREVIEW {
+                if resolved != 0 { uh_lower_file_preview(resolved, ic, tv, mut fb, mut icons, mut w_ix) }
+            } else if unpack_thumb_handle(resolved) is .Some((img_id, pw, ph)) {
                 let draw_r = if is_stage && pw > 0 && ph > 0 {
                     let sc = std.num.min(std.num.min(std.num.max(rect.w - 20.0, 1.0) / pw.to_f32(), std.num.max(rect.h - 20.0, 1.0) / ph.to_f32()), 1.0)
                     let fw = std.num.max((pw.to_f32() * sc).floor(), 1.0)

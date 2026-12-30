@@ -1,0 +1,194 @@
+/// Files mode's split: the results on the left and the selected file's preview on the right, on the
+/// same divider, card and metadata rows as Clipboard History.
+namespace switchblade
+
+priv const FILE_CARD_H: f32 = 238.0
+priv const FILE_CARD_PAD_X: f32 = 12.0
+priv const FILE_CARD_PAD_Y: f32 = 10.0
+/// System icon shown for a file with nothing to draw.
+priv const FILE_ICON_PT: f32 = 72.0
+
+@budget(max_heap_allocs: 0)
+priv fn file_pane_card_rect() -> ui.Rect {
+    ui.Rect.new(SPLIT_DETAIL_X, LIST_TOP + 6.0, SPLIT_DETAIL_W, FILE_CARD_H)
+}
+
+/// Where the card's text scrolls.
+@budget(max_heap_allocs: 0)
+priv fn file_pane_text_rect() -> ui.Rect {
+    file_pane_card_rect().inset_xy(FILE_CARD_PAD_X, FILE_CARD_PAD_Y)
+}
+
+/// "Today at 2:31 PM" or "Dec 28, 2026 at 9:05 AM", in local time.
+priv fn file_pane_date(mtime_s: i64, now_s: i64, tz_offset_s: i64) -> str {
+    let local = mtime_s + tz_offset_s
+    let day = dt_floor_div(local, 86400)
+    let today = dt_floor_div(now_s + tz_offset_s, 86400)
+    let (y, m, d) = civil_from_days(day)
+    let date = if day == today { "Today" } else if day == today - 1 { "Yesterday" } else { "${month_name(m)} $d, $y" }
+    "$date at ${dt_clock12(dt_floor_mod(local, 86400) / 60)}"
+}
+
+/// "0:07", "12:30" or "1:02:03".
+priv fn file_pane_duration(ms: u64) -> str {
+    let s = (ms + 500) / 1000
+    if s >= 3600 { "${s / 3600}:${fmt_pad2((s / 60) % 60)}:${fmt_pad2(s % 60)}" } else { "${s / 60}:${fmt_pad2(s % 60)}" }
+}
+
+/// The one fact its kind is known by: pixels, running time, pages, lines or items.
+priv fn file_pane_detail(fp: FilePaneState) -> Option<(str, str)> {
+    let n = fp.info.count
+    if fp.kind is FilePaneKind.Folder {
+        return if fp.info.status is FileStatus.Ok { .Some(("Contains", if n == 1 { "1 item" } else { "$n items" })) } else { .None }
+    }
+    if fp.lines > 0 {
+        let more = if fp.info.truncated { "+" } else { "" }
+        return .Some(("Lines", "${fp.lines}$more"))
+    }
+    let px = if fp.info.w > 0 && fp.info.h > 0 { "${fp.info.w} × ${fp.info.h}" } else { "" }
+    if fp.info.ms > 0 {
+        let run = file_pane_duration(fp.info.ms)
+        return .Some(("Duration", if px.len() > 0 { "$run · $px" } else { run }))
+    }
+    if px.len() > 0 { return .Some(("Dimensions", px)) }
+    if n > 0 { return .Some(("Pages", "$n")) }
+    .None
+}
+
+/// macOS's name for the type, else the index's, else the extension: "MKV file".
+priv fn file_pane_type_label(fp: FilePaneState, kind_label: str) -> str {
+    if fp.info.type_label.len() > 0 { return fp.info.type_label.clone() }
+    let ext = file_preview_ext(fp.path)
+    if kind_label == "File" && ext.len() > 0 { "${std.text.upper(ext)} file" } else { kind_label.clone() }
+}
+
+/// Why the card holds no preview, or "" when the file's icon says enough.
+priv fn file_pane_note(status: FileStatus) -> str {
+    match status {
+        FileStatus.Ok | FileStatus.Binary | FileStatus.Special => ""
+        FileStatus.Missing => "This file has moved or been deleted"
+        FileStatus.Denied => "Switchblade doesn’t have access to this file"
+        FileStatus.Cloud => "In iCloud. Open it to download"
+    }
+}
+
+/// One result: icon, name, and its folder where there is room.
+priv fn view_emit_file_row(mut vs: LauncherViewState, st: LauncherState, i: u64, ry: f32, is_sel: bool, show_slot: bool, clip: ui.Rect) needs { TextMeasure } {
+    let row = st.rows[i]
+    view_emit_row_icon(mut vs, row, st, row_icon_rect(ry), is_sel, clip, LAYER_BASE)
+    let right = SPLIT_CONTENT_RIGHT
+    if show_slot {
+        right = view_emit_mini_keycaps(mut vs, right, ry + 9.0, "⌘${i + 1}", clip, LAYER_BASE, is_sel)
+    } else if row.is_pinned {
+        right -= 11.0
+        view_emit_icon(mut vs, ui.Rect { x: right, y: ry + 12.5, w: 11.0, h: 11.0 }, clip, "pin.fill", ICON_SF_SYMBOL, 1, 9.5, IconTint.Role { ink: if is_sel { Ink.Quiet } else { Ink.Faint }, state: State.Rest })
+    }
+    let alias = root_row_alias(st, row)
+    let (end, tagged) = view_emit_alias_title_fit(mut vs, row.title, alias, row.hl_mask64, ry, right, std.num.max(right - ROW_TEXT_X, 0.0), is_sel, LAYER_BASE, clip, ROW_TEXT_X, true)
+    if tagged { vs.alias_rows.push(i) }
+    let sub_x = end + (if tagged { 8.0 } else { 6.0 })
+    let sub_w = right - 4.0 - sub_x
+    if row.subtitle.len() > 0 && sub_w > ROOT_SUBTITLE_MIN_W {
+        view_text(mut vs, ui.Rect { x: sub_x, y: ry + 8.0, w: sub_w, h: 20.0 }, clip, view_fit_text(row.subtitle, sub_w, TYPE_UI, 0), size: TYPE_UI, ink: if is_sel { Ink.Quiet } else { Ink.Faint })
+    }
+}
+
+/// The card: typeset text, the host's picture, or the file's icon with a reason.
+priv fn view_emit_file_card(mut vs: LauncherViewState, fp: FilePaneState, full_clip: ui.Rect) {
+    let card = file_pane_card_rect()
+    if fp.doc.len() > 0 {
+        view_fill(mut vs, card, full_clip, RADIUS_INNER, view_glass_themed(vs.th, GlassTone.Card))
+        let vp = file_pane_text_rect()
+        let max_y = file_pane_max_scroll(fp)
+        let y = std.num.clamp(fp.scroll_y, 0.0, max_y)
+        // Text may run under the padding while it scrolls, but never past the card.
+        let links: Vec<PluginLinkHit> = []
+        plugin_emit_doc(mut vs, fp.doc, vp, snap_half_pt(y), card.inset_xy(FILE_CARD_PAD_X - 4.0, 3.0), mut links)
+        view_emit_overlay_scrollbar(mut vs, card.right() - 5.0, card.y + 6.0, card.h - 12.0, y, max_y, vp.h / (vp.h + max_y), vs.sb_alpha, full_clip)
+        return ()
+    }
+    if !fp.ready {
+        if fp.slow { view_ink_text(mut vs, card.offset(0.0, (card.h - 18.0) * 0.5).with_h(18.0), full_clip, "Loading…", TYPE_UI, 0, 1, Ink.Faint, State.Rest) }
+        return ()
+    }
+    let note = file_pane_note(fp.info.status)
+    let draws = note.len() == 0 && !(fp.info.status is FileStatus.Special) && !(fp.kind is FilePaneKind.Plain | FilePaneKind.Folder)
+    if draws && fp.info.size > 0 {
+        // The stamp keys the cached picture to this version of the file.
+        view_emit_icon(mut vs, card, full_clip, "${fp.info.stamp}\t${fp.path}", ICON_FILE_PREVIEW, 0, RADIUS_CONTROL, IconTint.Native)
+        return ()
+    }
+    let lift: f32 = if note.len() > 0 { 14.0 } else { 0.0 }
+    if !(fp.info.status is FileStatus.Missing) {
+        let icon = ui.Rect.new(card.x + (card.w - FILE_ICON_PT) * 0.5, card.y + (card.h - FILE_ICON_PT) * 0.5 - lift, FILE_ICON_PT, FILE_ICON_PT)
+        view_emit_icon(mut vs, icon, full_clip, fp.path, ICON_FILE_PATH, 0, 0.0, IconTint.Native)
+    }
+    if note.len() > 0 {
+        view_ink_text(mut vs, ui.Rect.new(card.x, card.y + (card.h + FILE_ICON_PT) * 0.5 - lift + 10.0, card.w, 18.0), full_clip, note, TYPE_UI, 0, 1, Ink.Quiet, State.Rest)
+    }
+}
+
+/// Everything right of the divider: the card, the full name, and its facts.
+priv fn view_emit_file_pane(mut vs: LauncherViewState, fp: FilePaneState, row: DisplayRow, now_s: i64, tz_offset_s: i64, full_clip: ui.Rect) needs { TextMeasure } {
+    view_emit_file_card(mut vs, fp, full_clip)
+    let y = file_pane_card_rect().bottom() + 10.0
+    view_ink_text(mut vs, ui.Rect.new(SPLIT_DETAIL_X, y, SPLIT_DETAIL_W, 20.0), full_clip, view_fit_text_middle(row.title, SPLIT_DETAIL_W - 4.0, TYPE_LABEL, 2), TYPE_LABEL, 2, 0, Ink.Title, State.Rest)
+    y += 24.0
+    if fp.ready && fp.info.mtime_s != 0 {
+        let type_label = file_pane_type_label(fp, row.kind_label)
+        let sized = if fp.kind is FilePaneKind.Folder { type_label } else { "$type_label · ${storage_size(fp.info.size)}" }
+        vm_emit_clip_meta_row(mut vs, y, "Kind", sized, full_clip)
+        y += 19.0
+        if file_pane_detail(fp) is .Some((label, value)) {
+            vm_emit_clip_meta_row(mut vs, y, label, value, full_clip)
+            y += 19.0
+        }
+        vm_emit_clip_meta_row(mut vs, y, "Modified", file_pane_date(fp.info.mtime_s, now_s, tz_offset_s), full_clip)
+        y += 19.0
+    }
+    if row.subtitle.len() > 0 {
+        vm_emit_clip_meta_row(mut vs, y, "Where", view_fit_text_middle(row.subtitle, SPLIT_DETAIL_W - 110.0, TYPE_MICRO, 0), full_clip)
+    }
+}
+
+priv fn view_emit_files_split(
+    mut vs: LauncherViewState, st: LauncherState, lv: ListViewport, scroll_y: f32, show_slots: bool, now_s: i64, full_clip: ui.Rect,
+) needs { TextMeasure } {
+    // Pins glide only in the full-width list.
+    if vs.row_flip.active { vs.row_flip = RootRowFlip {} }
+    view_emit_split_frame(
+        mut vs, lv, scroll_y, st.selected, st.panel.glass, st.overlay.actions.open, full_clip,
+        |mut rvs: LauncherViewState, i: u64, ry: f32, is_sel: bool, clip: ui.Rect| -> () {
+            view_emit_file_row(mut rvs, st, i, ry, is_sel, show_slots && i < 9 && !st.overlay.actions.open && !rvs.card_open, clip)
+        },
+    )
+    if file_pane_row(st) is .Some(i) && st.rows[i].copy_text == st.file_pane.path {
+        view_emit_file_pane(mut vs, st.file_pane, st.rows[i], now_s, st.rt.tz_offset_s, full_clip)
+    }
+}
+
+/// Lower one resolved `ICON_FILE_PREVIEW`: the picture at its own aspect, never enlarged, or the
+/// system's file icon when nothing could draw it.
+priv fn uh_lower_file_preview(resolved: u64, ic: ui.IconRun, text: [u8], mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut w_ix: u64) {
+    let rect = uh_rect_from_simd(ic.rect)
+    let clip = uh_rect_from_simd(ic.clip)
+    let ov = ic.kind & ICON_OVERLAY
+    let a8 = ic.rgba[3]
+    if unpack_thumb_handle(resolved) is .Some((img, pw, ph)) {
+        let sc = std.num.min(std.num.min(rect.w / std.num.max(pw.to_f32(), 1.0), rect.h / std.num.max(ph.to_f32(), 1.0)), 1.0)
+        let w = pw.to_f32() * sc
+        let h = ph.to_f32() * sc
+        let r = ui.Rect.new(snap_half_pt(rect.x + (rect.w - w) * 0.5), snap_half_pt(rect.y + (rect.h - h) * 0.5), w, h)
+        encode_image_uv(mut fb, r, clip, img, 0.0, 0.0, 1.0, 1.0, if ov != 0 { ui.QUAD_OVERLAY } else { 0 }, if a8 == 0 { 1.0 } else { a8.to_f32() / 255.0 })
+        return ()
+    }
+    // The path follows the stamp in the spec.
+    let b0 = ic.byte_off.to_u64()
+    let b1 = b0 + ic.byte_len.to_u64()
+    let at = b0
+    while at < b1 && text[at] != '\t' { at += 1 }
+    if at + 1 >= b1 { return () }
+    let r = ui.Rect.new(rect.x + (rect.w - FILE_ICON_PT) * 0.5, rect.y + (rect.h - FILE_ICON_PT) * 0.5, FILE_ICON_PT, FILE_ICON_PT)
+    icons[w_ix] = ui.icon_run(r, clip, (at + 1).to_u32(), (b1 - at - 1).to_u32(), 0.0, ui.ICON_FILE | ov, 0, 0, 0, 0, a8)
+    w_ix = w_ix + 1
+}

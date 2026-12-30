@@ -12,6 +12,8 @@ pub const THUMB_CARD: u64 = 3u64
 pub const THUMB_PREVIEW: u64 = 4u64
 /// Snapshot-scoped contact thumbnail; never a file path or URL.
 pub const THUMB_CONTACT: u64 = 5
+/// Files preview stage; the spec is `<stamp>\t<path>`.
+pub const THUMB_FILE: u64 = 6
 
 /// `DesktopHost.app_lifecycle` operation codes: Quit, Force Quit, Restart, Hide, and Unhide.
 pub const APP_OP_QUIT: u64 = 1u64
@@ -219,6 +221,9 @@ pub extern service DesktopHost {
     fn unlink_file(path: [u8]) -> u64 = "switchblade_mac_unlink_file"
     fn tz_offset_s() -> i64 = "switchblade_mac_tz_offset_s"
     fn quicklook(host: u64, path: [u8]) -> u64 = "switchblade_mac_quicklook"
+    /// Reads metadata, and with `want_text` a bounded text head, off the main thread; a newer `seq` wins and 0 cancels.
+    fn file_preview_request(host: u64, seq: u64, path: [u8], want_text: u64) -> u64 = "switchblade_mac_file_preview_request"
+    fn file_preview_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_file_preview_read"
     fn pick_color(host: u64) -> u64 = "switchblade_mac_pick_color"
     /// Synchronous modal picker for one `.json` or `.alfredsnippets` file; returns bytes written, 0 on cancel, <0 on error.
     fn pick_import(host: u64, mut buf: [u8]) -> i64 = "switchblade_mac_pick_import"

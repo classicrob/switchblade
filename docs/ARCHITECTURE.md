@@ -2,7 +2,7 @@
 
 Switchblade is a launcher written in Blood (pinned in `scripts/toolchain.sh`), drawn by its
 own GPU renderer (`libs/ui`) over desktop OS services (`libs/switchblade_host`). Domain logic and
-view encoding are pure Blood; every platform call goes through 20 swappable Blood services composed
+view encoding are pure Blood; every platform call goes through 21 swappable Blood services composed
 into `pub layer AppServices` in `src/host/app_services.blood` (`AppLive` for live runs, `AppDemo`
 for `--demo`/`--headless`, and `AppTest` in `src/simulation/`). Raw `ui.WindowHost` and
 `switchblade_host.DesktopHost` extern services live solely inside `src/host/*_service.blood`,
@@ -32,7 +32,7 @@ edits do not invalidate main batches.
 | Live and secondary modes | `src/audio/`, `src/calendar/`, `src/camera/`, `src/chat/`, `src/confetti/`, `src/contacts/`, `src/dictionary/`, `src/gif/`, `src/link_preview/`, `src/menus/`, `src/speedtest/`, `src/storage/`, `src/system/`, `src/tabs/`, `src/timers/`, `src/translator/`, `src/weather/`, `src/widgets/`, `src/windows/` | Per-feature pure domain models, `app_*.blood` handlers, and `view_*.blood` renderers |
 | Extensions and plugins | `src/extensions/`, `src/plugins/` | `schema = 1` and `schema = 2` manifest parsing, registry, built-in packs, icon catalog, `switchblade ext` CLI, Script Commands; active WASM plugin sessions, input, views, inline Root search, and widget strip cards |
 | Control and updates | `src/control/`, `src/updater/` | Control socket commands, `config`/`import`/`ai-model` handlers, `switchblade://` deep links, stdio MCP JSON-RPC, release protocol, and updater |
-| Effect boundary | `src/host/` | `app_services.blood` (`AppServices`, `AppLive`, `AppDemo`) composing 19 desktop services (`Http`, `Clipboard`, `Windows`, `Apps`, `Store`, `Notify`, `TextMeasure`, `Shell`, `Input`, `Calendar`, `Contacts`, `Tabs`, `Devices`, `System`, `Lookup`, `Extensions`, `Updater`, `Panel`, `ControlSocket`) plus `plugin.host.Entropy`, alongside `*_service.blood` and `host_*.blood` wrappers |
+| Effect boundary | `src/host/` | `app_services.blood` (`AppServices`, `AppLive`, `AppDemo`) composing 20 desktop services (`Http`, `Clipboard`, `Windows`, `Apps`, `Store`, `Notify`, `TextMeasure`, `Shell`, `FilePreviews`, `Input`, `Calendar`, `Contacts`, `Tabs`, `Devices`, `System`, `Lookup`, `Extensions`, `Updater`, `Panel`, `ControlSocket`) plus `plugin.host.Entropy`, alongside `*_service.blood` and `host_*.blood` wrappers |
 | Tests and simulation | `src/**/*_tests.blood`, `src/simulation/` | Unit tests per area; `main_tests.blood` pins CLI parsing; `abi_tests.blood` pins the C/Metal ABI and event/menu codes; `abi_native_tests.blood` compiles and runs the macOS security harness; `src/simulation/` holds `AppTest` and end-to-end simulation suites |
 | Repo tools | `tools/*.blood` | Standalone zero-FFI Blood scripts (`gen_icons`, `bench_check`, `feedback`, `dev_watch`, `snap_sheet`, `hot_dev`, `hot_proof`, `hot_runner`), invoked with `blood run`. `tools/web/` compiles the launcher to WebAssembly for the website |
 
@@ -145,6 +145,13 @@ Sandboxed `schema = 2` plugins run inside the launcher with no JIT and no WebVie
   relaunch can keep its dot. The footer waits 250 ms before showing progress, times out after eight
   seconds, and gives up its slot when the user edits the query, hides the panel, or gets another
   toast.
+- Files mode splits into results and a preview of the selected file on macOS (`file_pane.blood`,
+  `view_files.blood`). `file_preview_mac.m` reads metadata and at most 32 KiB of text on its own queue
+  once the selection settles, and a newer selection abandons the older job. Pictures are
+  `SWITCHBLADE_THUMB_FILE` slots, sized to the pane, with at most 12 resident. ImageIO decodes images;
+  Quick Look's sandboxed extensions draw HTML, SVG, PDF, video and documents, without running scripts
+  or loading remote content. MKV, WebM and other containers macOS can't open use a user-installed
+  FFmpeg under `sandbox-exec` with no network or file writes. iCloud placeholders are never downloaded.
 - The macOS catalog scans `/System/Library/CoreServices/Finder.app` before the Applications
   roots on startup and refresh. This keeps Finder's launch path stable across symlinks without
   indexing the other CoreServices helpers. Its exact title outranks command keywords in Root.

@@ -10,6 +10,10 @@
 #define THUMB_SLOT_CAP     240u
 #define THUMB_READY_CAP    128u
 #define THUMB_INFLIGHT_CAP 256u
+// Files previews fill the pane, so only the last few stay in GPU memory.
+#define THUMB_FILE_CAP     12u
+// Resolves a preview nothing can draw: no slot, but not the 0 of a pending one.
+#define THUMB_NONE         (UINT64_C(1) << 32)
 
 typedef struct {
     bool     used;
@@ -18,6 +22,7 @@ typedef struct {
     uint64_t lru_seq;
     uint16_t w;
     uint16_t h;
+    bool     file;
 } ThumbSlot;
 
 typedef struct {
@@ -25,6 +30,7 @@ typedef struct {
     uint64_t path_hash;
     uint16_t w;
     uint16_t h;
+    bool     file;
     uint8_t *rgba; // NULL marks a negative/failed load so we don't retry-loop every frame
 } ReadyThumb;
 
@@ -39,6 +45,8 @@ struct SwitchbladeThumbCache {
     bool             no_network;
     _Atomic bool     shutdown;
     dispatch_queue_t q;
+    dispatch_queue_t file_q;
+    uint64_t         file_want; // newest Files preview key, under mu
     dispatch_group_t favicon_grp;
     NSURLSession    *favicon_sess;
     pthread_mutex_t  mu;
@@ -63,6 +71,17 @@ static uint64_t thumb_cache_key(uint64_t kind, uint16_t pw, uint16_t ph, uint16_
     h = (h ^ rad_milli) * G2_FNV1A64_PRIME;
     h &= ~CONTACT_KEY;
     return h ? h : 1uLL;
+}
+
+// The slot the next Files preview replaces once THUMB_FILE_CAP are resident, else THUMB_SLOT_CAP.
+static uint32_t file_slot_to_reuse(const SwitchbladeThumbCache *tc) {
+    uint32_t n = 0, oldest = THUMB_SLOT_CAP;
+    for (uint32_t i = 0; i < THUMB_SLOT_CAP; i++) {
+        if (!tc->slots[i].used || !tc->slots[i].file) continue;
+        n++;
+        if (oldest == THUMB_SLOT_CAP || tc->slots[i].lru_seq < tc->slots[oldest].lru_seq) oldest = i;
+    }
+    return n >= THUMB_FILE_CAP ? oldest : THUMB_SLOT_CAP;
 }
 
 static uint32_t alloc_or_evict_slot(SwitchbladeThumbCache *tc) {
@@ -227,4 +246,23 @@ static CGImageSourceRef contact_thumb_source(const uint8_t *bytes, size_t len) {
     if (len != sizeof(token)) return NULL;
     memcpy(&token, bytes, sizeof(token));
     return contact_image_source(token == CONTACT_DEMO_TOKEN ? demo_contact_image() : switchblade_contact_thumbnail(token));
+}
+
+// Converts premultiplied RGBA8 (from CGBitmapContext kCGImageAlphaPremultipliedLast) to straight-alpha RGBA8.
+static void unpremultiply_rgba8(uint8_t *rgba, uint32_t w, uint32_t h) {
+    size_t n = (size_t)w * (size_t)h;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t *px = rgba + i * 4u;
+        uint8_t a = px[3];
+        if (a == 0u) {
+            px[0] = 0u; px[1] = 0u; px[2] = 0u;
+        } else if (a < 255u) {
+            uint32_t r = ((uint32_t)px[0] * 255u + (uint32_t)(a >> 1)) / (uint32_t)a;
+            uint32_t g = ((uint32_t)px[1] * 255u + (uint32_t)(a >> 1)) / (uint32_t)a;
+            uint32_t b = ((uint32_t)px[2] * 255u + (uint32_t)(a >> 1)) / (uint32_t)a;
+            px[0] = (uint8_t)(r > 255u ? 255u : r);
+            px[1] = (uint8_t)(g > 255u ? 255u : g);
+            px[2] = (uint8_t)(b > 255u ? 255u : b);
+        }
+    }
 }

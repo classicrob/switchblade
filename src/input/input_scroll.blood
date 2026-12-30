@@ -52,6 +52,9 @@ priv fn app_handle_scroll(mut st: LauncherState, mut vs: LauncherViewState, dy: 
             if vs.ptr_in {
                 app_set_hover(mut st, mut vs, app_hit_mode_row(st, vs.ptr_x, vs.ptr_y))
             }
+        } else if file_pane_shown(st) && vs.ptr_in && vs.ptr_x >= CLIP_SPLIT_X {
+            // Over the preview the wheel belongs to it, even when the text already fits.
+            let _ = app_file_pane_scroll_to(mut st, st.file_pane.scroll_y - dy, now_ns)
         } else if app_pin_drag_scroll(mut st, mut vs, dy, now_ns) {
             st.input.scroll_last_ns = now_ns
         } else if app_list_viewport(st) is .Some(lv) {
