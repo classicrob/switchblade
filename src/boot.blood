@@ -208,6 +208,10 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         }
         loaded
     }
+    // Offscreen runs see a drive only when pointed at a made-up one.
+    let space_home = std.os.env("SWITCHBLADE_SPACE_HOME") ?? (if offscreen { "" } else { user_home.clone() })
+    let space_available = platform.is_macos() && !options.demo && space_home.len() > 0
+        && (std.sys.Fs.exists("$space_home/.local/bin/space") ?? false) && (std.sys.Fs.exists("$space_home/.juicefs/tools/search.db") ?? false)
     let weather = WeatherState.new()
     let (locale, locale_currency) = if offscreen {
         weather.units = options.proof_weather_units
@@ -322,10 +326,11 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             spotlight_owns_cmd_space,
             app_icon_paths: host_app_icon_paths(),
         },
+        space: SpaceDriveState { available: space_available, home: space_home },
         catalog: CatalogRuntimeState {
             cat,
             usage: if usage_failed { UsageStore { read_failed: true, ..UsageStore.new() } } else if usage_raw.len() == 0 { UsageStore.new() } else { UsageStore.decode_tsv(usage_raw) },
-            cmds: builtin_commands_for(platform),
+            cmds: if space_available { let all = builtin_commands_for(platform); all.append_move(space_commands()); all } else { builtin_commands_for(platform) },
             panes: settings_panes_for(platform),
             emojis: emoji_catalog_with_combos(emoji_combos),
             emoji_combos,

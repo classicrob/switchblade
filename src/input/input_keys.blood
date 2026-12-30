@@ -211,6 +211,8 @@ priv fn app_pop_root_pill(mut st: LauncherState, mut vs: LauncherViewState, host
         app_clear_staged_root_args(mut st)
         app_refresh_results(mut st, mut vs, host)
         true
+    } else if app_space_back(mut st, mut vs, host) {
+        true
     } else if st.mode is ViewMode.Root && st.scope is SearchScope.Files {
         if st.screenshots.active { app_leave_screenshots(mut st, host) }
         st.scope = SearchScope.Root
@@ -251,7 +253,8 @@ priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, h
         }
     } else if !m.shift && key == 'f' && st.mode is ViewMode.Root && !st.overlay.actions.open {
         st.live.strip_sel = .None
-        let was_ss = screenshots_is_active(st)
+        let was_ss = screenshots_is_active(st) || space_is_active(st)
+        space_leave(mut st.space)
         if st.screenshots.active { app_leave_screenshots(mut st, host) }
         st.scope = if (st.scope is SearchScope.Files) && !was_ss { SearchScope.Root } else { SearchScope.Files }
         st.panel.opened_via_hotkey = false
@@ -568,6 +571,8 @@ priv fn app_handle_text(mut st: LauncherState, mut vs: LauncherViewState, host: 
             } else if ch == ' ' {
                 app_snap_camera(mut st, host, CameraSnapMode.CopyOnly, now_ns)
             }
+        } else if app_space_keyword(mut st, mut vs, host, ch, now_ns) {
+            ()
         } else if ch == ' ' && st.mode is ViewMode.Timers && st.query.len() == 0 && st.live.timers.items.len() > 0 {
             app_exec_timer_action(mut st, host, RowActionKind.TimerPause, 0, now_ns)
         } else if ch == ' ' && st.mode is ViewMode.Root && st.scope is SearchScope.Root && (st.input.active_arg is .None) && st.query.len() == 0 {

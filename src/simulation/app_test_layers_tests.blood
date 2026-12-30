@@ -83,6 +83,13 @@ pub layer Input.Untrusted: Input {
     fn menu_items_press(host: HostHandle, pid: u64, spec: str) -> bool { let _ = host; let _ = pid; let _ = spec; false }
 }
 
+/// No drive: searches and commands are refused.
+pub layer SpaceDrive.None: SpaceDrive {
+    fn search(host: HostHandle, seq: u64, query: str) -> bool { let _ = host; let _ = seq; let _ = query; false }
+    fn run(host: HostHandle, id: u64, args: Vec<str>) -> bool { let _ = host; let _ = id; let _ = args.len(); false }
+    fn read(host: HostHandle) -> str { let _ = host; "" }
+}
+
 /// Never reads a file.
 pub layer FilePreviews.None: FilePreviews {
     fn request(host: HostHandle, seq: u64, path: str, want_text: bool) -> bool { let _ = host; let _ = seq; let _ = path; let _ = want_text; false }

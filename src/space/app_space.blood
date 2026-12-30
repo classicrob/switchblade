@@ -1,0 +1,266 @@
+/// Space Drive in the launcher: entering and leaving its scope, live search, and running its commands.
+namespace switchblade
+
+@budget(max_heap_allocs: 0)
+priv fn space_is_active(st: LauncherState) -> bool {
+    st.mode is ViewMode.Root && st.scope is SearchScope.Files && st.space.active
+}
+
+/// The drive item behind row `i`, while its scope is up.
+priv fn space_item_at(st: LauncherState, i: u64) -> Option<SpaceItem> {
+    if !space_is_active(st) || i >= st.rows.len() { return .None }
+    let at = st.space_rows[i]
+    if at < st.space.items.len() { .Some(st.space.items[at].clone()) } else { .None }
+}
+
+/// Forget what was on screen; keep commands still running, so their results are announced.
+priv fn space_leave(mut sp: SpaceDriveState) {
+    let runs = std.mem.replace(mut sp.runs, [])
+    sp = SpaceDriveState { available: sp.available, home: sp.home.clone(), seq: sp.seq, run_id: sp.run_id, runs }
+}
+
+priv fn app_enter_space(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, page: SpacePage, query: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if !st.space.available { return app_set_toast(mut st, "Space Drive isn’t set up on this Mac", now_ns) }
+    app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+    if !(st.mode is ViewMode.Root) { return () }
+    if st.screenshots.active { app_leave_screenshots(mut st, host) }
+    app_clear_root_back(mut st)
+    st.scope = SearchScope.Files
+    st.live.strip_sel = .None
+    app_clear_staged_root_args(mut st)
+    app_set_query_plain(mut st, query)
+    app_sync_query_metrics(mut st, host)
+    space_leave(mut st.space)
+    st.space.active = true
+    app_space_open_page(mut st, mut vs, host, page)
+}
+
+priv fn app_space_open_page(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, page: SpacePage) needs { AppServices, std.sys.Clock } {
+    st.space.page = page
+    st.space.items = []
+    st.space.error = ""
+    st.selected = 0
+    st.scroll_y = 0.0
+    if !(page is SpacePage.Search) { app_space_load(mut st, host) }
+    app_refresh_results(mut st, mut vs, host)
+}
+
+/// Fetch the current page's list.
+priv fn app_space_load(mut st: LauncherState, host: HostHandle) needs { SpaceDrive, std.sys.Clock } {
+    let args = space_page_args(st.space.page, st.space.subject.path)
+    if args.len() == 0 { return () }
+    st.space.run_id += 1
+    st.space.refresh_ns = std.sys.Clock.now() + SPACE_JOBS_REFRESH_NS
+    if SpaceDrive.run(host, st.space.run_id, args) {
+        st.space.loading = st.space.items.len() == 0
+        st.space.runs.push(SpaceRun { id: st.space.run_id, page: .Some(st.space.page) })
+    } else {
+        st.space.error = "The space command isn’t available"
+    }
+}
+
+/// Rows for the current query: a fresh search on the Search page, else a filter over the loaded list.
+priv fn app_space_rebuild(mut st: LauncherState, host: HostHandle) needs { SpaceDrive } {
+    if st.space.page is SpacePage.Search {
+        st.space.seq += 1
+        st.space.searching = SpaceDrive.search(host, st.space.seq, st.query)
+        if !st.space.searching { st.space.error = "The search index isn’t available" }
+        // The last results stay up for the few milliseconds until the new ones land.
+    }
+    space_build_rows(mut st)
+}
+
+priv fn space_build_rows(mut st: LauncherState) {
+    let q = if st.space.page is SpacePage.Search | SpacePage.Confirm { "" } else { std.text.lower(std.text.trim(st.query)) }
+    st.rows = []
+    st.space_rows = []
+    for i: u64 in 0..st.space.items.len() {
+        let it = st.space.items[i]
+        if q.len() > 0 && !std.text.lower(it.title).contains(q) && !std.text.lower(it.subtitle).contains(q) { continue }
+        st.rows.push(space_row(it, i))
+        st.space_rows.push(i)
+    }
+    if st.selected >= st.rows.len() { st.selected = if st.rows.len() > 0 { st.rows.len() - 1 } else { 0 } }
+    st.scroll_y = root_viewport(st).clamp(st.scroll_y)
+    st.dirty = true
+}
+
+/// Step back from a page to the search. False when the search itself is up.
+priv fn app_space_back(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle) -> bool needs { AppServices, std.sys.Clock } {
+    if !space_is_active(st) || st.space.page is SpacePage.Search { return false }
+    app_space_open_page(mut st, mut vs, host, SpacePage.Search)
+    true
+}
+
+/// Take finished searches and commands, refresh a watched page, and clean up after the scope closes.
+priv fn app_space_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if !st.space.available { return () }
+    if st.space.active && !(st.visible && space_is_active(st)) {
+        let _ = SpaceDrive.search(host, 0, "")
+        space_leave(mut st.space)
+        st.space_rows = []
+    }
+    while st.space.searching || st.space.runs.len() > 0 {
+        let raw = SpaceDrive.read(host)
+        if raw.len() == 0 { break }
+        if space_parse_stage(raw, st.space.home) is .Some(stage) {
+            app_space_take_stage(mut st, stage)
+        } else if space_parse_run(raw) is .Some((id, code, output)) {
+            app_space_take_run(mut st, host, id, code, output, now_ns)
+        }
+    }
+    // Keep an open action menu's target still.
+    if space_is_active(st) && st.space.page is SpacePage.Jobs && !st.space.loading && !st.overlay.actions.open && now_ns >= st.space.refresh_ns {
+        app_space_load(mut st, host)
+    }
+}
+
+priv fn app_space_take_stage(mut st: LauncherState, move stage: SpaceStage) {
+    if stage.seq != st.space.seq || !(st.space.page is SpacePage.Search) || !space_is_active(st) { return () }
+    st.space.error = if stage.stage == "error" { "The search index could not be read" } else { "" }
+    st.space.search_ms = stage.ms.clone()
+    if stage.stage == "content" {
+        // Matches inside files follow the names, so nothing already on screen moves.
+        for it in stage.items { st.space.items.push(it.clone()) }
+    } else {
+        st.space.items = if std.text.trim(st.query).len() == 0 { space_home_items(stage.items) } else { stage.items }
+    }
+    st.space.searching = stage.stage == "names"
+    space_build_rows(mut st)
+}
+
+priv fn app_space_take_run(mut st: LauncherState, host: HostHandle, id: u64, code: i64, output: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let at: Option<u64> = .None
+    for i: u64 in 0..st.space.runs.len() { if st.space.runs[i].id == id { at = .Some(i) } }
+    let run = (try st.space.runs.remove(at ?? return ())).ok() ?? return ()
+    let err = space_error(output, code)
+    if run.page is .Some(page) {
+        if !space_is_active(st) || page != st.space.page { return () }
+        st.space.loading = false
+        if err.len() == 0 { st.space.items = space_parse_page(page, output, st.space.home, now_epoch_s()) }
+        st.space.error = err
+        return space_build_rows(mut st)
+    }
+    let op = run.op ?? return ()
+    if err.len() > 0 { return app_space_say(mut st, host, err, now_ns) }
+    if op is SpaceOp.Share {
+        let url = match json_parse(output) { .Some(v) => json_str(v, "url"), .None => "" }
+        if !url.starts_with("https://") { return app_space_say(mut st, host, "Couldn’t create the link", now_ns) }
+        if !host_write_clipboard_as(host, url, ClipboardWriteKind.Standard) { return app_space_say(mut st, host, "The link was created but couldn’t be copied · see Shared Links", now_ns) }
+    }
+    app_space_say(mut st, host, space_op_done(op, run.title, output), now_ns)
+    if op is SpaceOp.Unshare && space_is_active(st) && st.space.page is SpacePage.Shares { app_space_load(mut st, host) }
+    if op is SpaceOp.KeepOffline | SpaceOp.StopOffline | SpaceOp.FreeLocal && space_is_active(st) && st.space.page is SpacePage.Offline { app_space_load(mut st, host) }
+}
+
+/// A toast in the panel, or a floating one once the panel is away.
+priv fn app_space_say(mut st: LauncherState, host: HostHandle, msg: str, now_ns: u64) needs { Notify } {
+    if st.visible { app_set_toast(mut st, msg, now_ns) } else { Notify.hud_toast(host, msg, 3500) }
+}
+
+/// Carry out a drive action on row `i`, from Space or from a local file in Files mode.
+priv fn app_space_op(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, i: u64, op: SpaceOp, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let it = match space_item_at(st, i) {
+        .Some(found) => found
+        .None => SpaceItem { title: st.rows[i].title.clone(), path: st.rows[i].copy_text.clone() }
+    }
+    match op {
+        SpaceOp.Go { page } => app_enter_space(mut st, mut vs, host, page, "", now_ns)
+        SpaceOp.Refresh => app_space_load(mut st, host)
+        SpaceOp.CopyLink => app_copy_to_clipboard(mut st, host, it.url, "Link copied", now_ns)
+        SpaceOp.Versions => {
+            app_set_query_plain(mut st, "")
+            app_sync_query_metrics(mut st, host)
+            st.space.subject = it
+            app_space_open_page(mut st, mut vs, host, SpacePage.Versions)
+        }
+        SpaceOp.Store | SpaceOp.Archive | SpaceOp.BringBack | SpaceOp.Restore => app_space_confirm(mut st, mut vs, host, op, it, now_ns)
+        _ => app_space_start(mut st, host, op, it, now_ns)
+    }
+}
+
+/// Ask first when something will move or be replaced.
+priv fn app_space_confirm(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, op: SpaceOp, move it: SpaceItem, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    // A version row's path is its snapshot copy; what gets restored is the file Versions was opened on.
+    let subject = if op is SpaceOp.Restore { SpaceItem { id: it.id.clone(), ..st.space.subject.clone() } } else { it }
+    app_enter_space(mut st, mut vs, host, SpacePage.Confirm, "", now_ns)
+    let (yes, detail) = space_confirm_text(op)
+    st.space.items = [
+        SpaceItem { kind: .Confirm { op }, title: "$yes: ${subject.title}", subtitle: detail, symbol: "checkmark.circle" },
+        SpaceItem { kind: .Cancel, title: "Cancel", subtitle: "Nothing changes", symbol: "xmark.circle" },
+    ]
+    st.space.subject = subject
+    space_build_rows(mut st)
+}
+
+priv fn app_space_start(mut st: LauncherState, host: HostHandle, op: SpaceOp, it: SpaceItem, now_ns: u64) needs { AppServices } {
+    let args = space_op_args(op, it)
+    st.space.run_id += 1
+    if args.len() == 0 || !SpaceDrive.run(host, st.space.run_id, args) { return app_set_toast(mut st, "Couldn’t run the space command", now_ns) }
+    st.space.runs.push(SpaceRun { id: st.space.run_id, op: .Some(op), title: it.title.clone() })
+    app_set_toast(mut st, space_op_progress(op, it.title), now_ns)
+}
+
+/// Return and ⌘K for drive rows. False leaves files to the actions every file has.
+priv fn app_space_exec(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, i: u64, action: RowActionKind, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
+    if action is RowActionKind.Space { op } {
+        app_space_op(mut st, mut vs, host, i, op, now_ns)
+        return true
+    }
+    let it = space_item_at(st, i) ?? return false
+    if !(action is RowActionKind.Open) {
+        // Pages, facts and jobs have no file to act on.
+        return st.rows[i].copy_text.len() == 0
+    }
+    match it.kind {
+        .File | .Version => return false
+        .Share => app_copy_to_clipboard(mut st, host, it.url, "Link copied", now_ns)
+        .Fact => app_copy_to_clipboard(mut st, host, it.subtitle, "Copied", now_ns)
+        .Job => app_space_load(mut st, host)
+        .Page { page } => {
+            app_set_query_plain(mut st, "")
+            app_sync_query_metrics(mut st, host)
+            app_space_open_page(mut st, mut vs, host, page)
+        }
+        .Confirm { op } => {
+            let subject = st.space.subject.clone()
+            app_space_open_page(mut st, mut vs, host, if op is SpaceOp.Restore { SpacePage.Search } else { SpacePage.Jobs })
+            app_space_start(mut st, host, op, subject, now_ns)
+        }
+        .Cancel => { let _ = app_space_back(mut st, mut vs, host) }
+    }
+    true
+}
+
+/// `sp ` or `space ` typed in Root opens the drive.
+priv fn app_space_keyword(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ch: i32, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
+    if ch != ' ' || !st.space.available || !(st.mode is ViewMode.Root) || !(st.scope is SearchScope.Root) || st.input.active_arg is .Some { return false }
+    if st.input.query_cursor != st.query.len() || st.input.query_sel_all { return false }
+    let q = std.text.lower(st.query)
+    if q != "sp" && q != "space" { return false }
+    app_enter_space(mut st, mut vs, host, SpacePage.Search, "", now_ns)
+    true
+}
+
+/// Actions for the selected row: the drive's own in its scope, and moving to the drive for local files.
+priv fn app_space_augment_actions(st: LauncherState, row: DisplayRow, move base: Vec<RowAction>) -> Vec<RowAction> {
+    if !st.space.available { return base }
+    if space_item_at(st, st.selected) is .Some(it) {
+        let out = space_actions(it, base)
+        if it.kind is .File && st.space.page is SpacePage.Stored {
+            out.push(space_act(SpaceOp.BringBack, "Bring Back to This Mac…", "arrow.uturn.backward.circle", "download local return unstore"))
+        }
+        return out
+    }
+    if st.scope is SearchScope.Files && !st.screenshots.active && row.kind is DisplayRowKind.Entry && row.copy_text.len() > 0 && !space_path_inside(row.copy_text, st.space.home) {
+        for a in space_local_actions(file_pane_row_is_dir(st, st.selected)) { base.push(a.clone()) }
+    }
+    base
+}
+
+/// Wake to refresh a watched Jobs page. Results announce themselves.
+@budget(max_heap_allocs: 0)
+priv fn space_wait_ms(st: LauncherState, base_ms: u64, now_ns: u64) -> u64 {
+    if !st.visible || !space_is_active(st) || !(st.space.page is SpacePage.Jobs) || st.space.loading || st.overlay.actions.open { return base_ms }
+    if now_ns >= st.space.refresh_ns { 1 } else { std.num.min(base_ms, (st.space.refresh_ns - now_ns + 999_999) / 1_000_000) }
+}

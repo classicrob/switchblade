@@ -3,8 +3,9 @@
 //   xcrun clang -std=c23 -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined \
 //     -Ilibs/switchblade_host/mac -Ilibs/ui/mac tests/file_preview_mac_test.m \
 //     -framework Cocoa -framework ImageIO -framework AVFoundation -framework CoreMedia \
-//     -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -o /tmp/file_preview_test && /tmp/file_preview_test
+//     -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -lsqlite3 -o /tmp/file_preview_test && /tmp/file_preview_test
 #include "../libs/switchblade_host/mac/file_preview_mac.m"
+#include "../libs/switchblade_host/mac/space_mac.m"
 #include "../libs/switchblade_host/mac/thumb_mac.m"
 
 DESKTOP_INTERNAL _Atomic(SwitchbladeDesktop *) g_desktop;
@@ -125,7 +126,7 @@ int main(void) {
         [NSFileManager.defaultManager createDirectoryAtPath:g_dir withIntermediateDirectories:YES attributes:nil error:nil];
 
         NSString *r = fp_load(7, put(@"a.txt", "h\xc3\xa9llo\n", 7), true);
-        CHECK(head(r).count == 11 && [head(r)[0] isEqualToString:@"7"] && [head(r)[1] isEqualToString:@"ok"]);
+        CHECK(head(r).count == 12 && [head(r)[0] isEqualToString:@"7"] && [head(r)[1] isEqualToString:@"ok"]);
         CHECK([body(r) isEqualToString:@"héllo\n"]);
         CHECK([body(fp_load(1, put(@"l1.txt", "caf\xe9\n", 5), true)) isEqualToString:@"café\n"]);
         CHECK([body(fp_load(1, put(@"bom.txt", "\xef\xbb\xbfhi", 5), true)) isEqualToString:@"hi"]);

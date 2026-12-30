@@ -739,6 +739,7 @@ priv fn row_takes_hotkey(row: DisplayRow) -> bool {
 }
 
 priv fn row_primary_label(row: DisplayRow) -> str {
+    if row.entry_id.raw == SPACE_ENTRY_SENTINEL { return row.run_label.clone() }
     match row.kind {
         DisplayRowKind.App => match row.app_lifecycle {
             .Some(verb) => app_lifecycle_label(verb)

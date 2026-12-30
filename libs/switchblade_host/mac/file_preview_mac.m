@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "desktop_internal.h"
+#include "space_mac.h"
 #include "switchblade_internal.h"
 #include "switchblade_mac_util.h"
 
@@ -208,7 +209,7 @@ static uint64_t fp_pdf_pages(NSURL *url) {
     return n;
 }
 
-// "seq status size mtime stamp w h ms count truncated type\n" (tab separated), then the text head.
+// "seq status size mtime stamp w h ms count truncated type space\n" (tab separated), then the text head.
 static NSString *fp_load(uint64_t seq, NSString *path, bool want_text) {
     const char *fs = path.fileSystemRepresentation;
     struct stat sb;
@@ -217,19 +218,32 @@ static NSString *fp_load(uint64_t seq, NSString *path, bool want_text) {
         return [NSString stringWithFormat:@"%llu\t%s\t0\t0\t0\t0\t0\t0\t0\t0\t\n", seq, why];
     }
     NSURL *url = [NSURL fileURLWithPath:path isDirectory:S_ISDIR(sb.st_mode)];
+    // A link to a folder lists and describes the folder, not the link.
+    if (S_ISDIR(sb.st_mode)) url = url.URLByResolvingSymlinksInPath;
     const char *status = "ok";
+    NSString *indexed = nil;
+    bool indexed_cut = false;
+    SwitchbladeSpaceState space = switchblade_space_state(path, &indexed, &indexed_cut);
+    // Nothing below this line may read a cloud-only file: even a look at its type could download it.
+    bool cloud_only = !S_ISDIR(sb.st_mode) && !switchblade_space_readable(space);
     uint32_t w = 0, h = 0;
     uint64_t ms = 0, count = 0;
     bool truncated = false;
     NSString *body = nil, *type_label = nil;
     UTType *type = nil;
-    [url getResourceValue:&type forKey:NSURLContentTypeKey error:nil];
-    [url getResourceValue:&type_label forKey:NSURLLocalizedTypeDescriptionKey error:nil];
+    if (cloud_only) type = [UTType typeWithFilenameExtension:path.pathExtension];
+    else [url getResourceValue:&type forKey:NSURLContentTypeKey error:nil];
+    if (cloud_only) type_label = type.localizedDescription;
+    else [url getResourceValue:&type_label forKey:NSURLLocalizedTypeDescriptionKey error:nil];
     // An unregistered type, or TypeScript taken for an MPEG transport stream: the caller knows a better name.
     if (type.dynamic || (want_text && [type conformsToType:UTTypeAudiovisualContent])) type_label = nil;
     if (fp_is_dataless(&sb)) {
         // Reading would download the whole file just because the selection passed over it.
         status = "cloud";
+    } else if (cloud_only) {
+        status = "space";
+        body = indexed;
+        truncated = indexed_cut;
     } else if (S_ISDIR(sb.st_mode)) {
         if (![type conformsToType:UTTypePackage]) {
             body = fp_read_dir(url, &count);
@@ -253,9 +267,9 @@ static NSString *fp_load(uint64_t seq, NSString *path, bool want_text) {
     }
     uint64_t stamp = g2_fnv1a64_nonzero(&sb.st_mtimespec, sizeof(sb.st_mtimespec));
     stamp = g2_fnv1a64_update(stamp, &sb.st_size, sizeof(sb.st_size));
-    return [NSString stringWithFormat:@"%llu\t%s\t%lld\t%lld\t%llu\t%u\t%u\t%llu\t%llu\t%d\t%@\n%@",
+    return [NSString stringWithFormat:@"%llu\t%s\t%lld\t%lld\t%llu\t%u\t%u\t%llu\t%llu\t%d\t%@\t%s\n%@",
         seq, status, (long long)sb.st_size, (long long)sb.st_mtimespec.tv_sec, stamp, w, h, ms, count,
-        truncated ? 1 : 0, g2_tsv_escape(type_label ?: @""), body ?: @""];
+        truncated ? 1 : 0, g2_tsv_escape(type_label ?: @""), S_ISDIR(sb.st_mode) && space != SPACE_NOT_IN_DRIVE ? "folder" : switchblade_space_state_name(space), body ?: @""];
 }
 
 uint64_t switchblade_mac_file_preview_request(uint64_t host, uint64_t seq, const uint8_t *path, uint64_t path_len, uint64_t want_text) {
@@ -347,6 +361,7 @@ uint8_t *switchblade_file_preview_raster(NSString *path, SwitchbladeFileStage st
     struct stat sb;
     if (stat(path.fileSystemRepresentation, &sb) != 0 || fp_is_dataless(&sb)) return NULL;
     if (!S_ISREG(sb.st_mode) && !S_ISDIR(sb.st_mode)) return NULL;
+    if (!switchblade_space_readable(switchblade_space_state(path, NULL, NULL))) return NULL;
     NSURL *url = [NSURL fileURLWithPath:path isDirectory:S_ISDIR(sb.st_mode)];
     UTType *type = nil;
     [url getResourceValue:&type forKey:NSURLContentTypeKey error:nil];

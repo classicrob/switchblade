@@ -1,0 +1,153 @@
+/// Space Drive: wire parsing, the everyday path of stored folders, safe command arguments, the confirm
+/// step, stale results, and the promise that nothing on the way reads a cloud-only file.
+namespace switchblade
+
+/// Accepts everything and replies with one canned search, then nothing.
+priv layer SpaceDriveOk: SpaceDrive {
+    fn search(host: HostHandle, seq: u64, query: str) -> bool { let _ = host; let _ = seq; let _ = query; true }
+    fn run(host: HostHandle, id: u64, args: Vec<str>) -> bool { let _ = host; let _ = id; args.len() > 0 }
+    fn read(host: HostHandle) -> str { let _ = host; "" }
+}
+
+priv fn spt_launcher() -> LauncherState {
+    let st = test_launcher(ViewMode.Root, true)
+    st.platform = Platform.MacOS
+    st.visible = true
+    st.space = SpaceDriveState { available: true, home: "/Users/demo" }
+    st
+}
+
+priv fn spt_titles(acts: Vec<RowAction>) -> str {
+    let out: str = ""
+    for a in acts { out.push(a.title); out.push("|") }
+    out
+}
+
+priv fn spt_stage(seq: u64, stage: str, rel: str, state: str) -> SpaceStage {
+    space_parse_stage("S\t$seq\t$stage\t1\t2.5\n$rel\t2048\ttext\t1700000000\t$state\t\n", "/Users/demo") ?? SpaceStage { seq: 0, stage: "", ms: "", items: [] }
+}
+
+test "a search stage lists files where they are used, with whether they would download" {
+    let raw = "S\t7\tcontent\t3\t4.2\nWriting/Plan.md\t479\ttext\t1700000000\tcloud\tthe harbor plan\nAdopted/Projects/harbor/a.md\t9\ttext\t1700000000\toffline\t\nMovies/x.mp4\t9\tname-only\t1\tlocal\t\n"
+    let s = space_parse_stage(raw, "/Users/demo") ?? SpaceStage { seq: 0, stage: "", ms: "", items: [] }
+    assert s.seq == 7 && s.stage == "content" && s.ms == "4.2" && s.items.len() == 3
+    assert s.items[0].path == "/Users/demo/Space/Writing/Plan.md" && s.items[0].subtitle == "the harbor plan" && s.items[0].state is SpaceState.Cloud
+    assert s.items[1].path == "/Users/demo/Projects/harbor/a.md" && s.items[1].subtitle == "~/Projects/harbor"
+    assert !space_downloads(s.items[1].state) && !space_downloads(s.items[2].state) && space_downloads(SpaceState.Downloading)
+    assert space_parse_stage("R\t1\t0\n", "/Users/demo") is .None && space_parse_stage("", "/Users/demo") is .None
+    assert space_parse_run("R\t4\t1\n{\"error\": \"x\"}") == .Some((4, 1, "{\"error\": \"x\"}"))
+    assert space_path_inside("/Users/demo/Space/a", "/Users/demo") && !space_path_inside("/Users/demo/Spaces/a", "/Users/demo")
+}
+
+test "command arguments never touch the clipboard, never guess a flag, and refuse a missing subject" {
+    let it = SpaceItem { path: "/Users/demo/Space/-rf.md", id: "2026-12-28_0900" }
+    assert space_op_args(SpaceOp.Share, it) == ["share", "/Users/demo/Space/-rf.md", "--no-copy", "--json"]
+    assert space_op_args(SpaceOp.FreeLocal, it) == ["online", "/Users/demo/Space/-rf.md", "--evict", "--json"]
+    assert space_op_args(SpaceOp.Restore, it) == ["restore", "/Users/demo/Space/-rf.md", "--at", "2026-12-28_0900", "--json"]
+    assert space_op_args(SpaceOp.Restore, SpaceItem { path: "/a" }).len() == 0 && space_op_args(SpaceOp.Unshare, SpaceItem { path: "/a" }).len() == 0
+    assert space_op_args(SpaceOp.Archive, SpaceItem {}).len() == 0 && space_op_args(SpaceOp.Archive, SpaceItem { path: "--all" }).len() == 0
+    assert space_page_args(SpacePage.Status, "") == ["status", "--porcelain"]
+}
+
+test "pages read the space command's output, and its errors in its own words" {
+    let shares = space_parse_page(SpacePage.Shares, "[{\"id\":\"a1\",\"path\":\"/Users/demo/Space/Plan.md\",\"url\":\"https://x/1\",\"expires\":\"2027-01-06T15:04:05-05:00\",\"expired\":false}]", "/Users/demo", 0)
+    assert shares.len() == 1 && shares[0].id == "a1" && shares[0].url == "https://x/1" && shares[0].subtitle == "Expires Jan 6, 2027 at 3:04 PM"
+    let vs = space_parse_page(SpacePage.Versions, "{\"versions\":[{\"snapshot\":\"old\",\"path\":\"/s/old/a\",\"modified\":\"2026-12-01T09:00:00-05:00\",\"size\":10},{\"snapshot\":\"new\",\"path\":\"/s/new/a\",\"modified\":\"2026-12-02T09:00:00-05:00\",\"size\":20}]}", "/Users/demo", 0)
+    assert vs.len() == 2 && vs[0].id == "new" && vs[0].kind is .Version
+    let jobs = space_parse_page(SpacePage.Jobs, "[{\"path\":\"/Users/demo/Film\",\"kind\":\"store\",\"status\":\"copying\",\"percent\":42.0,\"error\":null},{\"path\":\"/b\",\"kind\":\"archive\",\"status\":\"failed\",\"percent\":null,\"error\":\"no room\"}]", "/Users/demo", 0)
+    assert jobs[0].subtitle.contains("copying 42") && jobs[1].subtitle == "archive: no room"
+    let status = space_parse_page(SpacePage.Status, "mounted\tTrue\npath\t/Users/demo/Space\nindexed_files\t858321\nlast_index\t2026-12-30T13:50:10-05:00\nactive_shares\t2\n", "/Users/demo", 0)
+    assert status.len() == 8 && status[0].subtitle == "Mounted at ~/Space" && status[3].subtitle.starts_with("858,321")
+    assert space_parse_page(SpacePage.Shares, "not json", "/Users/demo", 0).len() == 0
+    assert space_error("{\"error\": \"not mounted\"}", 1) == "not mounted" && space_error("[]", 0) == "" && space_error("", 1).len() > 0
+}
+
+test "sp and space open the drive, Esc steps back out, and plain words are left alone" {
+    provide { std.sys.Host, AppTest } {
+        provide { SpaceDriveOk } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = spt_launcher()
+            app_set_query_plain(mut st, "sp")
+            app_handle_text(mut st, mut vs, host, ' ', 1_000)
+            assert space_is_active(st) && st.query == "" && st.space.searching
+            app_space_open_page(mut st, mut vs, host, SpacePage.Shares)
+            assert app_pop_root_pill(mut st, mut vs, host) && st.space.page is SpacePage.Search
+            assert app_pop_root_pill(mut st, mut vs, host) && st.scope is SearchScope.Root && !space_is_active(st)
+            app_set_query_plain(mut st, "spa")
+            app_handle_text(mut st, mut vs, host, ' ', 2_000)
+            assert !space_is_active(st) && st.query == "spa "
+            st.space.available = false
+            app_set_query_plain(mut st, "sp")
+            app_handle_text(mut st, mut vs, host, ' ', 3_000)
+            assert !space_is_active(st)
+        }
+    }
+}
+
+test "only the newest search lands, and matches inside files follow the names" {
+    provide { std.sys.Host, AppTest } {
+        provide { SpaceDriveOk } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = spt_launcher()
+            app_enter_space(mut st, mut vs, host, SpacePage.Search, "plan", 1_000)
+            let seq = st.space.seq
+            app_space_take_stage(mut st, spt_stage(seq - 1, "names", "Old.md", "cloud"))
+            assert st.rows.len() == 0
+            app_space_take_stage(mut st, spt_stage(seq, "names", "Plan.md", "cloud"))
+            assert st.rows.len() == 1 && st.space.searching
+            app_space_take_stage(mut st, spt_stage(seq, "content", "Notes.md", "local"))
+            assert st.rows.len() == 2 && st.rows[0].title == "Plan.md" && st.rows[1].title == "Notes.md" && !st.space.searching
+            // Rows carry no launcher key, so opening one never teaches the local index about it.
+            assert st.rows[0].kind is DisplayRowKind.Entry && st.rows[0].uri_key == "" && file_pane_row(st) == .Some(0)
+        }
+    }
+}
+
+test "moving something asks first, Cancel changes nothing, and Return starts one job" {
+    provide { std.sys.Host, AppTest } {
+        provide { SpaceDriveOk } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = spt_launcher()
+            st.scope = SearchScope.Files
+            let e = new_entry_prelowered("film", "film", IndexDir { path: "/Users/demo/Movies", lower: "~/movies", disp: "~/Movies" }, true, 2)
+            st.rows = [row_from_entry_rc(e, EntryId { raw: 9999 }, "file:/Users/demo/Movies/film", false, RankReceipt {})]
+            app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.Space { op: SpaceOp.Archive }, 1_000)
+            assert st.space.page is SpacePage.Confirm && st.space.runs.len() == 0 && st.rows.len() == 2
+            app_exec_root_action(mut st, mut vs, host, 1, RowActionKind.Open, 2_000)
+            assert st.space.page is SpacePage.Search && st.space.runs.len() == 0
+            app_space_confirm(mut st, mut vs, host, SpaceOp.Archive, SpaceItem { title: "film", path: "/Users/demo/Movies/film" }, 3_000)
+            app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.Open, 4_000)
+            let ops: u64 = 0
+            for r in st.space.runs { if r.op is .Some(SpaceOp.Archive) { ops += 1 } }
+            assert ops == 1 && st.space.page is SpacePage.Jobs
+        }
+    }
+}
+
+test "file actions keep their order, warn before a download, and offer what the state allows" {
+    let base: Vec<RowAction> = [act_make(RowActionKind.Open, "Open", "a", "↵"), act_make(RowActionKind.QuickLook, "Quick Look", "eye", "⌘Y"), act_make(RowActionKind.MoveToTrash, "Move to Trash", "trash", "⌘⌫")]
+    let cloud = spt_titles(space_actions(SpaceItem { path: "/a", state: SpaceState.Cloud }, base.clone()))
+    assert cloud.starts_with("Open|Quick Look (Downloads First)|Create Share Link (7 Days)|Keep Offline|") && !cloud.contains("Trash")
+    let pinned = spt_titles(space_actions(SpaceItem { path: "/a", state: SpaceState.Offline }, base.clone()))
+    assert pinned.contains("|Quick Look|") && pinned.contains("Free Local Copy|") && !pinned.contains("Keep Offline|Check")
+    assert spt_titles(space_local_actions(false)) == "Archive to Space Drive…|" && space_local_actions(true).len() == 2
+}
+
+test "a cloud-only preview shows indexed text, and without any says how to get the file" {
+    let info = FileInfo.parse("3\tspace\t9000000\t1700000000\t7\t0\t0\t0\t0\t0\tPNG image\tcloud\n") ?? FileInfo {}
+    assert info.status is FileStatus.Space && info.space is SpaceState.Cloud && file_pane_note(info.status) == SPACE_CLOUD_NOTE
+    provide { TextMeasure.Fixed } {
+        let fp = FilePaneState { path: "/Users/demo/Space/Budget.pdf", kind: FilePaneKind.Picture }
+        file_pane_accept(mut fp, FileInfo { status: FileStatus.Space, space: SpaceState.Cloud, body: "Travel 1,200\n" })
+        assert fp.doc.len() == 1 && fp.lines == 1
+    }
+    // A row icon for a drive file is chosen by extension, so drawing the list reads nothing.
+    let vs = LauncherViewState.new()
+    let st = spt_launcher()
+    let row = space_row(SpaceItem { title: "a.png", path: "/Users/demo/Space/a.png" }, 0)
+    view_emit_row_icon(mut vs, row, st, ui.Rect.new(0.0, 0.0, 22.0, 22.0), false, ui.Rect.new(0.0, 0.0, 750.0, 460.0), LAYER_BASE)
+    assert vs.icons.len() == 1 && vs.icons[0].kind == ICON_EXT
+}

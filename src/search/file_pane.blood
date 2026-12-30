@@ -34,6 +34,8 @@ pub enum FileStatus {
     Cloud,
     Binary,
     Special,
+    /// Only in the Space Drive's cloud: shown from the search index, never read (fork only).
+    Space,
 }
 
 /// One reply from `FilePreviews`.
@@ -51,6 +53,7 @@ pub struct FileInfo {
     pub count: u64 = 0
     pub truncated: bool = false
     pub type_label: str = ""
+    pub space: SpaceState = SpaceState.None
     pub body: str = ""
 }
 
@@ -100,6 +103,7 @@ priv fn file_status_parse(s: str) -> FileStatus {
         "denied" => FileStatus.Denied
         "cloud" => FileStatus.Cloud
         "binary" => FileStatus.Binary
+        "space" => FileStatus.Space
         _ => FileStatus.Special
     }
 }
@@ -108,7 +112,7 @@ priv fn file_status_parse(s: str) -> FileStatus {
 pub fn FileInfo.parse(raw: str) -> Option<FileInfo> {
     let nl = std.text.find_sub_in(raw, 0, raw.len(), "\n") ?? return .None
     let f = std.text.split(raw[0..nl].clone(), "\t")
-    if f.len() != 11 { return .None }
+    if f.len() != 11 && f.len() != 12 { return .None }
     .Some(FileInfo {
         seq: std.num.parse_u64(f[0]) ?? return .None,
         status: file_status_parse(f[1]),
@@ -121,6 +125,7 @@ pub fn FileInfo.parse(raw: str) -> Option<FileInfo> {
         count: std.num.parse_u64(f[8]) ?? 0,
         truncated: f[9] == "1",
         type_label: f[10].clone(),
+        space: if f.len() == 12 { space_state_parse(f[11]) } else { SpaceState.None },
         body: raw[(nl + 1)..raw.len()].clone(),
     })
 }
@@ -145,6 +150,7 @@ priv fn file_pane_row(st: LauncherState) -> Option<u64> {
 }
 
 priv fn file_pane_row_is_dir(st: LauncherState, i: u64) -> bool {
+    if space_item_at(st, i) is .Some(it) { return it.is_dir }
     let slot = st.rows[i].entry_id.raw.to_u64()
     slot < st.idx.entries.len() && st.idx.entries[slot].path == st.rows[i].copy_text && st.idx.entries[slot].kind is EntryKind.Dir
 }
@@ -197,7 +203,8 @@ priv fn file_pane_typeset(mut fp: FilePaneState, w: f32) needs { TextMeasure } {
         // `doc_put_code_line` indents for a code surface; the pane's card is that surface.
         cx.x = -DOC_CODE_PAD_X
         let in_block = false
-        let plain = file_pane_is_prose(fp.path)
+        // The index holds the words of a PDF or a document, not its source.
+        let plain = file_pane_is_prose(fp.path) || (fp.kind is FilePaneKind.Picture && !(file_preview_ext(fp.path) is "html" | "htm" | "xhtml" | "svg"))
         for line in std.text.split(if text.ends_with("\n") { text[0..(text.len() - 1)].clone() } else { text }, "\n") {
             if fp.kind is FilePaneKind.Folder {
                 file_pane_put_folder_line(mut cx, line)
@@ -355,11 +362,13 @@ priv fn file_pane_demo_info(path: str, kind: FilePaneKind, now_s: i64) -> FileIn
 }
 
 priv fn file_pane_accept(mut fp: FilePaneState, move info: FileInfo) needs { TextMeasure } {
+    // A folder reached through a row that only knew its name.
+    if info.space is SpaceState.Folder { fp.kind = FilePaneKind.Folder }
     fp.info = info
     fp.in_flight = false
     fp.slow = false
     fp.ready = true
-    if fp.info.status is FileStatus.Ok { file_pane_typeset(mut fp, file_pane_text_rect().w) }
+    if fp.info.status is FileStatus.Ok | FileStatus.Space { file_pane_typeset(mut fp, file_pane_text_rect().w) }
 }
 
 /// Follow the selection: reset on a new file, ask the host once it settles, and take its reply.

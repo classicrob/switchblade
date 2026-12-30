@@ -104,10 +104,13 @@ report() {
 }
 
 native() {
-  xcrun clang -std=c23 -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -Ilibs/switchblade_host/mac -Ilibs/ui/mac \
-    tests/file_preview_mac_test.m -framework Cocoa -framework ImageIO -framework AVFoundation -framework CoreMedia \
-    -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -o "$ROOT/.build/file_preview_test"
-  "$ROOT/.build/file_preview_test"
+  local t
+  for t in file_preview_mac_test space_mac_test; do
+    xcrun clang -std=c23 -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -Ilibs/switchblade_host/mac -Ilibs/ui/mac \
+      "tests/$t.m" -framework Cocoa -framework ImageIO -framework AVFoundation -framework CoreMedia \
+      -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -lsqlite3 -o "$ROOT/.build/$t"
+    "$ROOT/.build/$t"
+  done
 }
 
 verify() {
@@ -125,12 +128,20 @@ verify() {
 }
 
 # Everything that talks to the app is time-limited: a macOS permission prompt freezes it until someone clicks.
-running() { perl -e 'alarm shift; exec @ARGV' 3 "$APP/Contents/MacOS/switchblade" ctl status 2>/dev/null || true; }
+limit() {
+  local secs="$1" pid dog rc=0; shift
+  "$@" & pid=$!
+  { sleep "$secs"; kill "$pid"; } >/dev/null 2>&1 & dog=$!
+  wait "$pid" || rc=$?
+  kill "$dog" 2>/dev/null || true; wait "$dog" 2>/dev/null || true
+  return "$rc"
+}
+running() { limit 3 "$APP/Contents/MacOS/switchblade" ctl status 2>/dev/null || true; }
 field() { sed -E "s/.*\"$1\":\"?([^,\"}]*).*/\1/"; }
 gone() { local i; for i in $(seq "$1"); do pgrep -qx switchblade || return 0; sleep 0.1; done; return 1; }
 stop_app() {
   pgrep -qx switchblade || return 0
-  perl -e 'alarm shift; exec @ARGV' 5 "$APP/Contents/MacOS/switchblade" ctl quit >/dev/null 2>&1 || true
+  limit 5 "$APP/Contents/MacOS/switchblade" ctl quit >/dev/null 2>&1 || true
   gone 50 && return 0
   # Frozen before it loaded anything, so there is nothing to lose. An app that answers is never killed.
   [ -z "$(running)" ] || die "Switchblade answered but did not quit; not replacing it"

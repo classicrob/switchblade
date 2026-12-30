@@ -194,11 +194,11 @@ priv fn abi_seam_files() -> Vec<str> {
         "host_surface.blood", "ui_helpers.blood",
         "http_service.blood", "clipboard_service.blood", "apps_service.blood",
         "windows_service.blood", "store_service.blood", "notify_service.blood",
-        "shell_service.blood", "file_previews_service.blood", "input_service.blood", "calendar_service.blood",
+        "shell_service.blood", "file_previews_service.blood", "space_service.blood", "input_service.blood", "calendar_service.blood",
         "contacts_service.blood", "tabs_service.blood", "devices_service.blood",
         "system_service.blood", "lookup_service.blood", "extensions_service.blood",
         "updater_service.blood", "panel_service.blood", "control_service.blood",
-        "file_previews_service.blood",
+        "file_previews_service.blood", "space_service.blood",
     ]
 }
 
@@ -359,7 +359,7 @@ test "switchblade_abi.h declares every switchblade_mac symbol the DesktopHost se
         let abi: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
         let host: str = std.sys.Fs.read_text("libs/switchblade_host/host.blood")?
         let ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert ops.len() == 186
+        assert ops.len() == 189
         for op in ops { assert abi.contains(" ${op.symbol}(") }
     }
 }
@@ -375,7 +375,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let desktop_m: str = abi_read_host_mac("desktop", true)?
         let c_ops: Vec<AbiSignature> = abi_c_signatures(abi, "switchblade_mac_")
         let blood_ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert blood_ops.len() == 186
+        assert blood_ops.len() == 189
         assert std.text.count(host, "= \"switchblade_mac_") == blood_ops.len()
         assert c_ops.len() == blood_ops.len()
         for i in 0..blood_ops.len() {

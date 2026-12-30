@@ -57,7 +57,7 @@ priv fn app_record_and_hide(mut st: LauncherState, host: HostHandle, uri: str, r
 }
 
 priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, row_idx: u64, action: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
-    if row_idx >= st.rows.len() { return () }
+    if row_idx >= st.rows.len() || app_space_exec(mut st, mut vs, host, row_idx, action, now_ns) { return () }
     let rkind = st.rows[row_idx].kind
     if rkind is DisplayRowKind.Quicklink {
         let row = st.rows[row_idx]

@@ -3,7 +3,7 @@ namespace sb_style_lint
 
 priv const MAX_LINES: u64 = 800
 
-priv const LIVE_SERVICES: [str; 20] = [
+priv const LIVE_SERVICES: [str; 22] = [
     "Http.Live",
     "Clipboard.Live",
     "Windows.Live",
@@ -13,6 +13,7 @@ priv const LIVE_SERVICES: [str; 20] = [
     "TextMeasure.Live",
     "Shell.Live",
     "FilePreviews.Live",
+    "SpaceDrive.Live",
     "Input.Live",
     "Calendar.Live",
     "Contacts.Live",
@@ -74,7 +75,7 @@ priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn is_skipped_dir(name: str) -> bool {
-    name == ".git" || name == ".toolchain" || name == ".build" || name == ".blood" || name == "node_modules"
+    name == "backups" || name == ".git" || name == ".toolchain" || name == ".build" || name == ".blood" || name == "node_modules"
 }
 
 priv fn join_rel(dir: str, name: str) -> str {

@@ -130,6 +130,7 @@ priv fn view_emit_ask_hint(mut vs: LauncherViewState, full_clip: ui.Rect) needs 
 priv fn root_footer_label(query: str, options: FrameOptions, row_count: u64) -> str {
     if query.len() == 0 && options.scope is SearchScope.Root && options.active_ql_name.len() == 0 { "" }
     else if options.scope is SearchScope.Files && options.active_ql_name == SCREENSHOTS_PILL_TITLE { if row_count == 0 { "Screenshots" } else { "Screenshots · $row_count" } }
+    else if options.scope is SearchScope.Files && options.active_ql_name.len() > 0 { if row_count == 0 { options.active_ql_name.clone() } else { "${options.active_ql_name} · $row_count" } }
     else if options.scope is SearchScope.Files { if row_count == 0 { "Files" } else { "Files · $row_count" } }
     else if row_count == 1 { "1 result" }
     else { "$row_count results" }
@@ -472,7 +473,7 @@ priv fn view_emit_root_body(
         }
         if rows.len() == 0 {
             let q_trim = std.text.trim(query)
-            let es = if screenshots_is_active(st) { screenshots_empty_state(st.screenshots, query) } else if opts.active_ql_name.len() > 0 {
+            let es = if screenshots_is_active(st) { screenshots_empty_state(st.screenshots, query) } else if space_is_active(st) { space_empty_state(st.space, query) } else if opts.active_ql_name.len() > 0 {
                 let sym = if opts.active_ql_symbol.len() > 0 { opts.active_ql_symbol.clone() } else { "magnifyingglass" }
                 let ret_k = if opts.platform.is_windows() { "Enter" } else { "↵" }
                 EmptyState { symbol: sym, headline: "Search ${opts.active_ql_name}", message: "Type a query above and press $ret_k to open" }

@@ -211,7 +211,11 @@ priv fn view_emit_row_icon(mut vs: LauncherViewState, row: DisplayRow, st: Launc
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
     let custom = if (st.platform is Platform.MacOS || st.platform is Platform.Windows) && rect.w == ROOT_ICON_SIZE { sb_custom_icon_for_row(row) } else { "" }
     let glyph = if custom.len() > 0 { custom } else { row.sf_symbol }
-    if row.kind is DisplayRowKind.App {
+    if row.entry_id.raw == SPACE_ENTRY_SENTINEL && row.kind is DisplayRowKind.Entry {
+        // By extension alone: a thumbnail or a custom icon would read the file, and that may download it.
+        let ext = file_preview_ext(row.copy_text)
+        view_emit_icon(mut vs, rect, clip, ext, (if row.kind_label == "Folder" { ICON_FOLDER } else { ICON_EXT }) | ov, 0, 0.0, IconTint.Native)
+    } else if row.kind is DisplayRowKind.App {
         view_emit_icon(mut vs, rect, clip, row.copy_text, ICON_FILE_PATH | ov, 0, 0.0, IconTint.Native)
     } else if row.kind is DisplayRowKind.Contact && contact_row_matches(row, st.live.contacts) {
         view_contact_avatar(mut vs, rect, clip, st.live.contacts.items[row.contact_idx.to_u64()].photo, is_sel, layer)

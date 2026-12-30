@@ -1,0 +1,528 @@
+/// Space Drive (fork only): Rob's cloud-backed ~/Space, searched through its own index and managed with
+/// its `space` command. This file is the pure model: pages, items, parsing, rows and actions.
+namespace switchblade
+
+priv const SPACE_ENTRY_SENTINEL: u32 = 0xffff_fffeu32
+priv const SPACE_PILL_SYMBOL: str = "externaldrive.badge.icloud"
+priv const SPACE_JOBS_REFRESH_NS: u64 = 2_000_000_000
+priv const SPACE_CLOUD_NOTE: str = "Cloud-only in Space Drive · ⏎ Open · ⌘K Actions"
+
+@derive(Eq, Copy)
+pub enum SpacePage {
+    Search,
+    Status,
+    Shares,
+    Jobs,
+    Offline,
+    Stored,
+    Archived,
+    /// Saved versions of one file.
+    Versions,
+    /// A yes or no before something moves or is replaced.
+    Confirm,
+}
+
+/// Whether reading a file would download it.
+@derive(Eq, Copy)
+pub enum SpaceState {
+    None,
+    Cloud,
+    Downloading,
+    Local,
+    Offline,
+    /// A folder: listing one never downloads.
+    Folder,
+}
+
+@derive(Eq, Copy)
+pub enum SpaceOp {
+    Share,
+    CopyLink,
+    Unshare,
+    KeepOffline,
+    StopOffline,
+    FreeLocal,
+    CheckLocal,
+    Versions,
+    Restore,
+    Store,
+    Archive,
+    BringBack,
+    Go { page: SpacePage },
+    Refresh,
+}
+
+pub enum SpaceItemKind {
+    File,
+    /// Opens another page.
+    Page { page: SpacePage },
+    /// A label and value, copied with Return.
+    Fact,
+    Share,
+    Version,
+    Job,
+    Confirm { op: SpaceOp },
+    Cancel,
+}
+
+pub struct SpaceItem {
+    pub kind: SpaceItemKind = SpaceItemKind.File
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub symbol: str = ""
+    /// Where the file is used from: a folder stored in place keeps its everyday path.
+    pub path: str = ""
+    pub state: SpaceState = SpaceState.None
+    pub is_dir: bool = false
+    /// Share id or snapshot name.
+    pub id: str = ""
+    pub url: str = ""
+}
+
+/// A `space` command on its way.
+pub struct SpaceRun {
+    pub id: u64
+    pub page: Option<SpacePage> = .None
+    pub op: Option<SpaceOp> = .None
+    pub title: str = ""
+}
+
+pub struct SpaceDriveState {
+    pub available: bool = false
+    /// Home folder the drive hangs off.
+    pub home: str = ""
+    pub active: bool = false
+    pub page: SpacePage = SpacePage.Search
+    pub items: Vec<SpaceItem> = []
+    pub seq: u64 = 0
+    pub run_id: u64 = 0
+    pub searching: bool = false
+    pub loading: bool = false
+    pub error: str = ""
+    pub search_ms: str = ""
+    pub runs: Vec<SpaceRun> = []
+    pub refresh_ns: u64 = 0
+    /// The file Versions or Confirm is about.
+    pub subject: SpaceItem = SpaceItem {}
+}
+
+priv fn space_state_parse(s: str) -> SpaceState {
+    match s {
+        "cloud" => SpaceState.Cloud
+        "downloading" => SpaceState.Downloading
+        "local" => SpaceState.Local
+        "offline" => SpaceState.Offline
+        "folder" => SpaceState.Folder
+        _ => SpaceState.None
+    }
+}
+
+/// "Cloud only", "On this Mac"… for the preview's facts; "" outside the drive.
+priv fn space_state_label(s: SpaceState) -> str {
+    match s {
+        SpaceState.None | SpaceState.Folder => ""
+        SpaceState.Cloud => "Cloud only"
+        SpaceState.Downloading => "Downloading"
+        SpaceState.Local => "On this Mac"
+        SpaceState.Offline => "Kept offline"
+    }
+}
+
+/// True when a Quick Look or a share must fetch the file first.
+@budget(max_heap_allocs: 0)
+priv fn space_downloads(s: SpaceState) -> bool { s is SpaceState.Cloud | SpaceState.Downloading }
+
+priv fn space_page_title(page: SpacePage) -> str {
+    match page {
+        SpacePage.Search => "Space"
+        SpacePage.Status => "Space Status"
+        SpacePage.Shares => "Shared Links"
+        SpacePage.Jobs => "Space Jobs"
+        SpacePage.Offline => "Kept Offline"
+        SpacePage.Stored => "Stored in Space"
+        SpacePage.Archived => "Archived"
+        SpacePage.Versions => "Versions"
+        SpacePage.Confirm => "Confirm"
+    }
+}
+
+/// The page as a Root command: subtitle, search words and symbol.
+priv fn space_page_text(page: SpacePage) -> (str, str, str) {
+    match page {
+        SpacePage.Search => ("Search every file in the cloud drive, inside and out", "sp space drive cloud juicefs backblaze b2 files search", SPACE_PILL_SYMBOL)
+        SpacePage.Status => ("Mount, uploads, cache and index", "sp space status mount cache cached upload", "gauge.with.dots.needle.33percent")
+        SpacePage.Shares => ("Copy or revoke expiring links", "sp space shares share links url revoke", "link")
+        SpacePage.Jobs => ("Stores, archives and returns in progress", "sp space jobs transfers progress moving", "arrow.triangle.2.circlepath")
+        SpacePage.Offline => ("Files and folders always on this Mac", "sp space offline cached local pinned downloaded", "arrow.down.circle")
+        SpacePage.Stored => ("Folders whose data lives in the drive", "sp space stored in place symlink adopted bring back", "folder.badge.gearshape")
+        SpacePage.Archived => ("Everything moved to the archive", "sp space archived archive moved", "archivebox")
+        SpacePage.Versions | SpacePage.Confirm => ("", "", "clock.arrow.circlepath")
+    }
+}
+
+priv const SPACE_PAGES: [SpacePage; 6] = [SpacePage.Status, SpacePage.Shares, SpacePage.Jobs, SpacePage.Offline, SpacePage.Stored, SpacePage.Archived]
+
+priv fn space_cmd_slug(page: SpacePage) -> str {
+    match page {
+        SpacePage.Search => "cmd:space"
+        SpacePage.Status => "cmd:space_status"
+        SpacePage.Shares => "cmd:space_shares"
+        SpacePage.Jobs => "cmd:space_jobs"
+        SpacePage.Offline => "cmd:space_offline"
+        SpacePage.Stored => "cmd:space_stored"
+        SpacePage.Archived => "cmd:space_archived"
+        SpacePage.Versions | SpacePage.Confirm => ""
+    }
+}
+
+/// Root commands for the drive, added when this Mac has one.
+priv fn space_commands() -> Vec<SystemCmd> {
+    let out: Vec<SystemCmd> = []
+    for i: u64 in 0..(SPACE_PAGES.len() + 1) {
+        let page = if i == 0 { SpacePage.Search } else { SPACE_PAGES[i - 1] }
+        let (subtitle, keywords, symbol) = space_page_text(page)
+        out.push(cmd_make(SystemAction.Space { page }, CmdText { title: if i == 0 { "Search Space Drive" } else { space_page_title(page) }, subtitle, keywords, symbol }))
+    }
+    out
+}
+
+priv fn space_basename(path: str) -> str { ss_basename(trim_trailing_slash(path)) }
+
+/// Is `path` in the drive's own folder?
+@budget(max_heap_allocs: 0)
+priv fn space_path_inside(path: str, home: str) -> bool {
+    let h = home.len()
+    path.len() >= h + 6 && path.starts_with(home) && path[h..(h + 6)] == "/Space" && (path.len() == h + 6 || path.byte(h + 6) == '/')
+}
+
+/// A drive-relative path as Rob uses it: files stored in place stay at their everyday location.
+priv fn space_everyday_path(rel: str, home: str) -> str {
+    if rel.starts_with("Adopted/") { "$home/${rel[8..rel.len()]}" } else { "$home/Space/$rel" }
+}
+
+/// One search stage: `(seq, stage, milliseconds, files)`.
+pub struct SpaceStage {
+    pub seq: u64
+    pub stage: str
+    pub ms: str
+    pub items: Vec<SpaceItem>
+}
+
+priv fn space_parse_stage(raw: str, home: str) -> Option<SpaceStage> {
+    let lines = std.text.split(raw, "\n")
+    let h = std.text.split(lines[0], "\t")
+    if h.len() != 5 || h[0] != "S" { return .None }
+    let out = SpaceStage { seq: std.num.parse_u64(h[1]) ?? return .None, stage: h[2].clone(), ms: h[4].clone(), items: [] }
+    for i: u64 in 1..lines.len() {
+        let f = std.text.split(lines[i], "\t")
+        if f.len() != 6 { continue }
+        let path = space_everyday_path(f[0], home)
+        let snip = std.text.trim(f[5]).clone()
+        out.items.push(SpaceItem {
+            title: space_basename(path),
+            subtitle: if snip.len() > 0 { snip } else { ss_shorten_dir(path, home) },
+            state: space_state_parse(f[4]),
+            path,
+        })
+    }
+    .Some(out)
+}
+
+/// `(id, exit code, output)` of a finished command.
+priv fn space_parse_run(raw: str) -> Option<(u64, i64, str)> {
+    let nl = std.text.find_sub_in(raw, 0, raw.len(), "\n") ?? return .None
+    let h = std.text.split(raw[0..nl].clone(), "\t")
+    if h.len() != 3 || h[0] != "R" { return .None }
+    .Some((std.num.parse_u64(h[1]) ?? return .None, std.num.parse_i64(h[2]) ?? -1, raw[(nl + 1)..raw.len()].clone()))
+}
+
+/// "Jan 6, 2027 at 3:04 PM" from the ISO time the `space` command prints in local time.
+priv fn space_when(iso: str) -> str {
+    if iso.len() < 16 || iso.byte(10) != 'T' { return iso.clone() }
+    let m = std.num.parse_u64(iso[5..7]) ?? return iso.clone()
+    let d = std.num.parse_u64(iso[8..10]) ?? return iso.clone()
+    let hh = std.num.parse_i64(iso[11..13]) ?? return iso.clone()
+    let mm = std.num.parse_i64(iso[14..16]) ?? return iso.clone()
+    "${month_name(m)} $d, ${iso[0..4]} at ${dt_clock12(hh * 60 + mm)}"
+}
+
+priv fn space_json_items(root: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if root is std.json.Value.List { items } {
+        for i: u64 in 0..items.len() { out.push(items[i].clone()) }
+    }
+    out
+}
+
+/// "42" for 42.0, "99.5" as it is, "" when the total isn't known yet.
+priv fn space_percent(v: std.json.Value) -> str {
+    let t = json_num_text(v, "percent") ?? return ""
+    if t.ends_with(".0") { t[0..(t.len() - 2)].clone() } else { t }
+}
+
+/// The error a `space … --json` command reported, or "".
+priv fn space_error(output: str, code: i64) -> str {
+    let msg = match json_parse(output) { .Some(v) => json_str(v, "error"), .None => "" }
+    if msg.len() > 0 { msg } else if code != 0 { "The space command failed" } else { "" }
+}
+
+/// Turn a page's command output into its rows.
+priv fn space_parse_page(page: SpacePage, output: str, home: str, now_s: i64) -> Vec<SpaceItem> {
+    let out: Vec<SpaceItem> = []
+    if page is SpacePage.Status { return space_parse_status(output, now_s) }
+    let root = json_parse(output) ?? return out
+    let list = if page is SpacePage.Versions { space_json_items(json_get(root, "versions") ?? return out) } else { space_json_items(root) }
+    for v in list {
+        let path = json_str(v, "path")
+        let title = space_basename(path)
+        let dir = ss_shorten_dir(path, home)
+        match page {
+            SpacePage.Shares => {
+                let gone = json_bool(v, "expired", false)
+                out.push(SpaceItem { kind: .Share, title, subtitle: if gone { "Expired" } else { "Expires ${space_when(json_str(v, "expires"))}" }, path, id: json_str(v, "id"), url: json_str(v, "url") })
+            }
+            SpacePage.Jobs => {
+                let pct = space_percent(v)
+                let err = json_str(v, "error")
+                let status = json_str(v, "status")
+                let detail = if err.len() > 0 { err } else if pct.len() > 0 && status == "copying" { "$status $pct%" } else { status }
+                out.push(SpaceItem { kind: .Job, title, subtitle: "${json_str(v, "kind")}: $detail", symbol: if err.len() > 0 { "exclamationmark.triangle" } else { "arrow.triangle.2.circlepath" }, path })
+            }
+            SpacePage.Offline => {
+                let ready = json_bool(v, "ready", false)
+                out.push(SpaceItem { title, subtitle: if ready { "Ready · ${storage_size(json_u64(v, "size", 0))}" } else { "Downloading ${space_percent(v)}%" }, path, is_dir: json_u64(v, "files", 0) != 1 || file_preview_ext(path).len() == 0, state: if ready { SpaceState.Offline } else { SpaceState.Downloading } })
+            }
+            SpacePage.Stored => out.push(SpaceItem { title, subtitle: dir, path, is_dir: true })
+            SpacePage.Archived => {
+                // The original path is gone, so the row is the archived copy.
+                let at = json_str(v, "space_path")
+                out.push(SpaceItem { title, subtitle: "From $dir · ${space_when(json_str(v, "archived"))}", path: at, is_dir: file_preview_ext(title).len() == 0 })
+            }
+            SpacePage.Versions => out.push(SpaceItem { kind: .Version, title: space_when(json_str(v, "modified")), subtitle: storage_size(json_u64(v, "size", 0)), symbol: "clock.arrow.circlepath", path, id: json_str(v, "snapshot") })
+            _ => ()
+        }
+    }
+    // Newest first, as Finder's version browser does.
+    if page is SpacePage.Versions { out.reverse() }
+    out
+}
+
+priv fn space_field(m: Map<str, str>, key: str) -> str { m.get(key) ?? "" }
+priv fn space_field_bytes(m: Map<str, str>, key: str) -> str { storage_size(std.num.parse_u64(space_field(m, key)) ?? 0) }
+priv fn space_fact(title: str, value: str, symbol: str) -> SpaceItem { SpaceItem { kind: .Fact, title: title.clone(), subtitle: value.clone(), symbol: symbol.clone() } }
+
+/// `status --porcelain`: KEY<tab>VALUE lines, without the slow whole-drive offline report.
+priv fn space_parse_status(output: str, now_s: i64) -> Vec<SpaceItem> {
+    let _ = now_s
+    let get = Map<str, str>.new()
+    for line in std.text.split(output, "\n") {
+        let f = std.text.split(line, "\t")
+        if f.len() == 2 { get.insert(f[0].clone(), f[1].clone()) }
+    }
+    if space_field(get, "path").len() == 0 { return [] }
+    [
+        space_fact("Drive", if space_field(get, "mounted") == "True" { "Mounted at ~/Space" } else { "Not mounted" }, "externaldrive"),
+        space_fact("Waiting to upload", space_field_bytes(get, "pending_upload_bytes"), "arrow.up.circle"),
+        space_fact("Cached on this Mac", space_field_bytes(get, "cache_bytes"), "internaldrive"),
+        space_fact("Files indexed", "${locale_group_number(space_field(get, "indexed_files"), NumberStyle.CommaDot)} · updated ${space_when(space_field(get, "last_index"))}", "magnifyingglass"),
+        space_fact("Latest snapshot", "${space_field(get, "latest_snapshot")} · ${space_field(get, "snapshots")} kept", "clock.arrow.circlepath"),
+        SpaceItem { kind: .Page { page: SpacePage.Shares }, title: "Shared links", subtitle: "${space_field(get, "active_shares")} active", symbol: "link" },
+        SpaceItem { kind: .Page { page: SpacePage.Stored }, title: "Folders stored in place", subtitle: space_field(get, "stored_in_place"), symbol: "folder.badge.gearshape" },
+        SpaceItem { kind: .Page { page: SpacePage.Jobs }, title: "Jobs", subtitle: space_field(get, "jobs"), symbol: "arrow.triangle.2.circlepath" },
+    ]
+}
+
+/// Arguments that load `page`.
+priv fn space_page_args(page: SpacePage, subject: str) -> Vec<str> {
+    match page {
+        SpacePage.Status => ["status", "--porcelain"]
+        SpacePage.Shares => ["shares", "--json"]
+        SpacePage.Jobs => ["jobs", "--json"]
+        SpacePage.Offline => ["offline", "--json"]
+        SpacePage.Stored => ["stored", "--json"]
+        SpacePage.Archived => ["archived", "--json"]
+        SpacePage.Versions => ["versions", subject.clone(), "--json"]
+        SpacePage.Search | SpacePage.Confirm => []
+    }
+}
+
+/// Arguments that carry out `op` on `it`; empty for what the launcher does itself. `it.path` is always absolute,
+/// so a file whose name starts with a dash is never taken for a flag.
+priv fn space_op_args(op: SpaceOp, it: SpaceItem) -> Vec<str> {
+    if it.path.len() == 0 || !it.path.starts_with("/") { return [] }
+    match op {
+        SpaceOp.Share => ["share", it.path.clone(), "--no-copy", "--json"]
+        SpaceOp.Unshare => if it.id.len() > 0 { ["unshare", it.id.clone(), "--json"] } else { [] }
+        SpaceOp.KeepOffline => ["offline", it.path.clone(), "--json"]
+        SpaceOp.StopOffline => ["online", it.path.clone(), "--json"]
+        SpaceOp.FreeLocal => ["online", it.path.clone(), "--evict", "--json"]
+        SpaceOp.CheckLocal => ["cached", it.path.clone(), "--json"]
+        SpaceOp.Restore => if it.id.len() > 0 { ["restore", it.path.clone(), "--at", it.id.clone(), "--json"] } else { [] }
+        SpaceOp.Store => ["store", it.path.clone(), "--json"]
+        SpaceOp.Archive => ["archive", it.path.clone(), "--json"]
+        SpaceOp.BringBack => ["bring-back", it.path.clone(), "--json"]
+        SpaceOp.CopyLink | SpaceOp.Versions | SpaceOp.Go { .. } | SpaceOp.Refresh => []
+    }
+}
+
+/// What a confirmation says will happen: the button, then the consequence.
+priv fn space_confirm_text(op: SpaceOp) -> (str, str) {
+    match op {
+        SpaceOp.Store => ("Store in Space Drive", "Uploads the folder and frees this Mac. It stays where it is, as a link.")
+        SpaceOp.Archive => ("Archive to Space Drive", "Moves it to ~/Space/Archive. It leaves its current folder.")
+        SpaceOp.BringBack => ("Bring Back to This Mac", "Downloads the folder and makes it a normal local folder again.")
+        SpaceOp.Restore => ("Restore This Version", "Replaces the current file. The replaced one is kept.")
+        _ => ("Continue", "")
+    }
+}
+
+priv fn space_op_progress(op: SpaceOp, title: str) -> str {
+    match op {
+        SpaceOp.Share => "Uploading $title to share…"
+        SpaceOp.Unshare => "Revoking link…"
+        SpaceOp.KeepOffline => "Keeping $title offline…"
+        SpaceOp.StopOffline => "Updating $title…"
+        SpaceOp.FreeLocal => "Freeing the local copy of $title…"
+        SpaceOp.CheckLocal => "Checking $title…"
+        SpaceOp.Restore => "Restoring $title…"
+        SpaceOp.Store => "Starting to store $title…"
+        SpaceOp.Archive => "Starting to archive $title…"
+        SpaceOp.BringBack => "Bringing back $title…"
+        _ => ""
+    }
+}
+
+/// The toast for a finished `op`.
+priv fn space_op_done(op: SpaceOp, title: str, output: str) -> str {
+    match op {
+        SpaceOp.Share => "Link copied · expires ${space_when(match json_parse(output) { .Some(v) => json_str(v, "expires"), .None => "" })}"
+        SpaceOp.Unshare => "Link revoked"
+        SpaceOp.KeepOffline => "$title will stay on this Mac"
+        SpaceOp.StopOffline => "$title downloads on demand again"
+        SpaceOp.FreeLocal => "Freed the local copy of $title"
+        SpaceOp.CheckLocal => {
+            let pct = match json_parse(output) { .Some(v) => space_percent(v), .None => "0" }
+            "$pct% of $title is on this Mac"
+        }
+        SpaceOp.Restore => "Restored $title"
+        SpaceOp.Store => "Storing $title · see Space Jobs"
+        SpaceOp.Archive => "Archiving $title · see Space Jobs"
+        SpaceOp.BringBack => "Bringing back $title · see Space Jobs"
+        _ => ""
+    }
+}
+
+/// An empty search: the drive's pages, then what changed most recently.
+priv fn space_home_items(move recent: Vec<SpaceItem>) -> Vec<SpaceItem> {
+    let out: Vec<SpaceItem> = []
+    for it in recent { out.push(it.clone()) }
+    for page in SPACE_PAGES {
+        let (subtitle, _, symbol) = space_page_text(page)
+        out.push(SpaceItem { kind: .Page { page }, title: space_page_title(page), subtitle, symbol })
+    }
+    out
+}
+
+/// What Return does to an item.
+priv fn space_primary_label(kind: SpaceItemKind) -> str {
+    match kind {
+        .File | .Version | .Page { .. } => "Open"
+        .Share => "Copy Link"
+        .Fact => "Copy"
+        .Job => "Refresh"
+        .Confirm { .. } => "Confirm"
+        .Cancel => "Cancel"
+    }
+}
+
+priv fn space_row(it: SpaceItem, i: u64) -> DisplayRow {
+    let is_file = it.kind is .File | .Share | .Version && it.path.len() > 0
+    DisplayRow {
+        kind: if is_file { DisplayRowKind.Entry } else { DisplayRowKind.Command },
+        title: it.title.clone(),
+        subtitle: it.subtitle.clone(),
+        kind_label: if it.is_dir { "Folder" } else { "File" },
+        copy_text: if is_file { it.path.clone() } else { "" },
+        // Unique per row, and not a `file:` key: these files are outside the launcher's own index.
+        uri_key: if is_file { "" } else { "space:$i" },
+        entry_id: EntryId { raw: SPACE_ENTRY_SENTINEL },
+        sf_symbol: it.symbol.clone(),
+        run_label: space_primary_label(it.kind),
+    }
+}
+
+priv fn space_act(op: SpaceOp, title: str, symbol: str, keywords: str) -> RowAction {
+    act_make_kw(RowActionKind.Space { op }, ActionSpec { title: title.clone(), symbol: symbol.clone(), shortcut: "", keywords: keywords.clone() })
+}
+
+/// Actions for the selected item, after the file actions every row has.
+priv fn space_actions(it: SpaceItem, move base: Vec<RowAction>) -> Vec<RowAction> {
+    let out: Vec<RowAction> = []
+    match it.kind {
+        .Page { .. } => out.push(act_make(RowActionKind.Open, "Open", "arrow.right.circle", "↵"))
+        .Fact => out.push(act_make(RowActionKind.Open, "Copy Value", "doc.on.doc", "↵"))
+        .Confirm { .. } | .Cancel => out.push(act_make(RowActionKind.Open, it.title, "checkmark.circle", "↵"))
+        .Job => out.push(act_make(RowActionKind.Open, "Refresh", "arrow.clockwise", "↵"))
+        .Share => {
+            out.push(act_make(RowActionKind.Open, "Copy Link", "link", "↵"))
+            out.push(space_act(SpaceOp.Unshare, "Revoke Link", "xmark.circle", "unshare delete remove stop"))
+            out.push(act_make(RowActionKind.RevealInFinder, "Reveal in Finder", "folder", "⌘↵"))
+        }
+        .File | .Version => {
+            for a in base {
+                if !(a.kind is RowActionKind.Open | RowActionKind.QuickLook | RowActionKind.RevealInFinder) { continue }
+                let b = a.clone()
+                // These read the file, so say when that means waiting for a download.
+                if b.kind is RowActionKind.QuickLook && space_downloads(it.state) { b.title = "Quick Look (Downloads First)" }
+                out.push(b)
+            }
+            let group = out.len()
+            if it.kind is .Version {
+                out.push(space_act(SpaceOp.Restore, "Restore This Version…", "clock.arrow.circlepath", "revert undo recover"))
+            } else {
+                out.push(space_act(SpaceOp.Share, "Create Share Link (7 Days)", "link.badge.plus", "share expiring url upload send"))
+                if it.state is SpaceState.Offline | SpaceState.Downloading {
+                    out.push(space_act(SpaceOp.StopOffline, "Stop Keeping Offline", "icloud", "online unpin"))
+                    out.push(space_act(SpaceOp.FreeLocal, "Free Local Copy", "externaldrive.badge.minus", "online evict space disk"))
+                } else {
+                    out.push(space_act(SpaceOp.KeepOffline, "Keep Offline", "arrow.down.circle", "offline pin download local"))
+                }
+                out.push(space_act(SpaceOp.CheckLocal, "Check Local Copy", "internaldrive", "cached downloaded percent"))
+                out.push(space_act(SpaceOp.Versions, "Show Versions…", "clock.arrow.circlepath", "restore history snapshots undo"))
+            }
+            act_mark_group(mut out, group)
+            let rest = out.len()
+            for a in base {
+                if a.kind is RowActionKind.OpenWith | RowActionKind.CopyPath | RowActionKind.CopyName { out.push(RowAction { divider_before: false, ..a.clone() }) }
+            }
+            act_mark_group(mut out, rest)
+        }
+    }
+    out
+}
+
+/// Actions Files mode adds for something still outside the drive.
+priv fn space_local_actions(is_dir: bool) -> Vec<RowAction> {
+    let out: Vec<RowAction> = []
+    if is_dir { out.push(space_act(SpaceOp.Store, "Store in Space Drive…", "externaldrive.badge.icloud", "space cloud upload free disk symlink")) }
+    out.push(space_act(SpaceOp.Archive, "Archive to Space Drive…", "archivebox", "space cloud move free disk"))
+    act_mark_group(mut out, 0)
+    out[0].divider_before = true
+    out
+}
+
+priv fn space_empty_state(sp: SpaceDriveState, query: str) -> EmptyState {
+    if sp.error.len() > 0 { return EmptyState { symbol: "exclamationmark.triangle", headline: "Space Drive has a problem", message: sp.error.clone() } }
+    if sp.loading || sp.searching { return EmptyState { symbol: SPACE_PILL_SYMBOL, headline: "Loading…", message: "" } }
+    if query.len() > 0 { return EmptyState { symbol: "magnifyingglass", headline: "Nothing in Space matches", message: "Try fewer words, or \"quotes\" for an exact phrase" } }
+    let (headline, message): (str, str) = match sp.page {
+        SpacePage.Shares => ("No shared links", "Create one from any file with ⌘K")
+        SpacePage.Jobs => ("No jobs running", "Stores and archives show their progress here")
+        SpacePage.Offline => ("Nothing is kept offline", "Keep a file or folder on this Mac with ⌘K")
+        SpacePage.Stored => ("No folders are stored in place", "Store one from Files with ⌘K")
+        SpacePage.Archived => ("Nothing archived yet", "Archive something from Files with ⌘K")
+        SpacePage.Versions => ("No saved versions", "Snapshots don’t contain this file yet")
+        _ => ("Space Drive is empty", "")
+    }
+    EmptyState { symbol: SPACE_PILL_SYMBOL, headline, message }
+}

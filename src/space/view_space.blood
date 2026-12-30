@@ -1,0 +1,15 @@
+/// The right side of a drive row that isn't a file: a fact, a page, a job or a question.
+namespace switchblade
+
+priv fn view_emit_space_detail(mut vs: LauncherViewState, it: SpaceItem, full_clip: ui.Rect) needs { TextMeasure } {
+    let card = file_pane_card_rect()
+    let big: f32 = 34.0
+    view_emit_icon(mut vs, ui.Rect.new(card.x + (card.w - big) * 0.5, card.y + 62.0, big, big), full_clip, it.symbol, ICON_SF_SYMBOL, 1, big, IconTint.Role { ink: Ink.Accent, state: State.Rest })
+    view_ink_text(mut vs, ui.Rect.new(card.x, card.y + 112.0, card.w, 22.0), full_clip, view_fit_text_middle(it.title, card.w, TYPE_HEADLINE, 2), TYPE_HEADLINE, 2, 1, Ink.Title, State.Rest)
+    // Wrapped here in full, since the row beside it may cut it short.
+    let y = card.y + 138.0
+    for line in clip_preview_lines(it.subtitle, 5, 56) {
+        view_ink_text(mut vs, ui.Rect.new(card.x, y, card.w, 18.0), full_clip, line, TYPE_BODY, 0, 1, Ink.Quiet, State.Rest)
+        y += 18.0
+    }
+}

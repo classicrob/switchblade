@@ -69,6 +69,7 @@ priv fn file_pane_note(status: FileStatus) -> str {
         FileStatus.Missing => "This file has moved or been deleted"
         FileStatus.Denied => "Switchblade doesn’t have access to this file"
         FileStatus.Cloud => "In iCloud. Open it to download"
+        FileStatus.Space => SPACE_CLOUD_NOTE
     }
 }
 
@@ -77,8 +78,13 @@ priv fn view_emit_file_row(mut vs: LauncherViewState, st: LauncherState, i: u64,
     let row = st.rows[i]
     view_emit_row_icon(mut vs, row, st, row_icon_rect(ry), is_sel, clip, LAYER_BASE)
     let right = SPLIT_CONTENT_RIGHT
+    let cloudy = match space_item_at(st, i) { .Some(it) => space_downloads(it.state), .None => false }
     if show_slot {
         right = view_emit_mini_keycaps(mut vs, right, ry + 9.0, "⌘${i + 1}", clip, LAYER_BASE, is_sel)
+    } else if cloudy {
+        right -= 15.0
+        view_emit_icon(mut vs, ui.Rect { x: right, y: ry + 11.5, w: 14.0, h: 13.0 }, clip, "icloud", ICON_SF_SYMBOL, 1, 10.0, IconTint.Role { ink: if is_sel { Ink.Quiet } else { Ink.Faint }, state: State.Rest })
+        right -= 5.0
     } else if row.is_pinned {
         right -= 11.0
         view_emit_icon(mut vs, ui.Rect { x: right, y: ry + 12.5, w: 11.0, h: 11.0 }, clip, "pin.fill", ICON_SF_SYMBOL, 1, 9.5, IconTint.Role { ink: if is_sel { Ink.Quiet } else { Ink.Faint }, state: State.Rest })
@@ -121,7 +127,11 @@ priv fn view_emit_file_card(mut vs: LauncherViewState, fp: FilePaneState, full_c
     let lift: f32 = if note.len() > 0 { 14.0 } else { 0.0 }
     if !(fp.info.status is FileStatus.Missing) {
         let icon = ui.Rect.new(card.x + (card.w - FILE_ICON_PT) * 0.5, card.y + (card.h - FILE_ICON_PT) * 0.5 - lift, FILE_ICON_PT, FILE_ICON_PT)
-        view_emit_icon(mut vs, icon, full_clip, fp.path, ICON_FILE_PATH, 0, 0.0, IconTint.Native)
+        if fp.info.space is SpaceState.None {
+            view_emit_icon(mut vs, icon, full_clip, fp.path, ICON_FILE_PATH, 0, 0.0, IconTint.Native)
+        } else {
+            view_emit_icon(mut vs, icon, full_clip, file_preview_ext(fp.path), if fp.kind is FilePaneKind.Folder { ICON_FOLDER } else { ICON_EXT }, 0, 0.0, IconTint.Native)
+        }
     }
     if note.len() > 0 {
         view_ink_text(mut vs, ui.Rect.new(card.x, card.y + (card.h + FILE_ICON_PT) * 0.5 - lift + 10.0, card.w, 18.0), full_clip, note, TYPE_UI, 0, 1, Ink.Quiet, State.Rest)
@@ -129,7 +139,7 @@ priv fn view_emit_file_card(mut vs: LauncherViewState, fp: FilePaneState, full_c
 }
 
 /// Everything right of the divider: the card, the full name, and its facts.
-priv fn view_emit_file_pane(mut vs: LauncherViewState, fp: FilePaneState, row: DisplayRow, now_s: i64, tz_offset_s: i64, fmt: LocaleFormat, full_clip: ui.Rect) needs { TextMeasure } {
+priv fn view_emit_file_pane(mut vs: LauncherViewState, fp: FilePaneState, row: DisplayRow, place: str, now_s: i64, tz_offset_s: i64, fmt: LocaleFormat, full_clip: ui.Rect) needs { TextMeasure } {
     view_emit_file_card(mut vs, fp, full_clip)
     let y = file_pane_card_rect().bottom() + 10.0
     view_ink_text(mut vs, ui.Rect.new(SPLIT_DETAIL_X, y, SPLIT_DETAIL_W, 20.0), full_clip, view_fit_text_middle(row.title, SPLIT_DETAIL_W - 4.0, TYPE_LABEL, 2), TYPE_LABEL, 2, 0, Ink.Title, State.Rest)
@@ -137,6 +147,8 @@ priv fn view_emit_file_pane(mut vs: LauncherViewState, fp: FilePaneState, row: D
     if fp.ready && fp.info.mtime_s != 0 {
         let type_label = file_pane_type_label(fp, row.kind_label)
         let sized = if fp.kind is FilePaneKind.Folder { type_label } else { "$type_label · ${storage_size(fp.info.size)}" }
+        let kept = space_state_label(fp.info.space)
+        if kept.len() > 0 && !(fp.kind is FilePaneKind.Folder) { sized = "$sized · $kept" }
         vm_emit_clip_meta_row(mut vs, y, "Kind", sized, full_clip)
         y += 19.0
         if file_pane_detail(fp) is .Some((label, value)) {
@@ -146,8 +158,8 @@ priv fn view_emit_file_pane(mut vs: LauncherViewState, fp: FilePaneState, row: D
         vm_emit_clip_meta_row(mut vs, y, "Modified", file_pane_date(fp.info.mtime_s, now_s, tz_offset_s, fmt), full_clip)
         y += 19.0
     }
-    if row.subtitle.len() > 0 {
-        vm_emit_clip_meta_row(mut vs, y, "Where", view_fit_text_middle(row.subtitle, SPLIT_DETAIL_W - 110.0, TYPE_MICRO, 0), full_clip)
+    if place.len() > 0 {
+        vm_emit_clip_meta_row(mut vs, y, "Where", view_fit_text_middle(place, SPLIT_DETAIL_W - 110.0, TYPE_MICRO, 0), full_clip)
     }
 }
 
@@ -163,7 +175,11 @@ priv fn view_emit_files_split(
         },
     )
     if file_pane_row(st) is .Some(i) && st.rows[i].copy_text == st.file_pane.path {
-        view_emit_file_pane(mut vs, st.file_pane, st.rows[i], now_s, st.rt.tz_offset_s, st.rt.locale, full_clip)
+        // A drive row's subtitle may be the matching line instead of the folder.
+        let place = if space_item_at(st, i) is .Some(it) { ss_shorten_dir(it.path, st.space.home) } else { st.rows[i].subtitle.clone() }
+        view_emit_file_pane(mut vs, st.file_pane, st.rows[i], place, now_s, st.rt.tz_offset_s, st.rt.locale, full_clip)
+    } else if space_item_at(st, st.selected) is .Some(it) {
+        view_emit_space_detail(mut vs, it, full_clip)
     }
 }
 

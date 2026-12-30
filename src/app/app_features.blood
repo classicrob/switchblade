@@ -434,6 +434,7 @@ priv fn app_wait_ms_for(st: LauncherState, activity: WaitActivity, now_s: i64, n
     }
     base = screenshots_wait_ms(st, base, now_ns)
     base = file_pane_wait_ms(st, base, now_ns)
+    base = space_wait_ms(st, base, now_ns)
     base = gif_anim_wait_ms(st, base, now_ns)
     let tr_due = st.live.translator.due_ns
     if tr_due > 0 && st.visible && st.mode is ViewMode.Translate && st.live.translator.marked.len() == 0 {

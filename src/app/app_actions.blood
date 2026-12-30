@@ -190,6 +190,8 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
                 app_rebuild_calendar_preview(mut st, now_s)
             } else if screenshots_is_active(st) {
                 app_rebuild_screenshot_rows(mut st, host, now_s, now_ns)
+            } else if space_is_active(st) {
+                app_space_rebuild(mut st, host)
             } else {
                 if st.screenshots.active { app_leave_screenshots(mut st, host) }
                 if st.scope is SearchScope.Root {
@@ -523,6 +525,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                     }
                 }
                 if row.kind is DisplayRowKind.Stock || row.is_crypto_quote() { push_follow_price(mut out, st.query) }
+                out = app_space_augment_actions(st, row, out)
                 push_pin_moves(mut out, st)
                 od_target = app_open_dialog_augment(st, host, row, mut out)
                 if screenshots_is_active(st) { out.push(act_with_divider(screenshots_view_toggle_action(st.overrides.screenshots_grid))) }
@@ -592,6 +595,7 @@ priv fn app_enter_search_files(mut st: LauncherState, mut vs: LauncherViewState,
     if !(st.mode is ViewMode.Root) { return () }
     app_clear_root_back(mut st)
     st.scope = SearchScope.Files
+    space_leave(mut st.space)
     app_clear_staged_root_args(mut st)
     app_set_query_plain(mut st, query)
     app_sync_query_metrics(mut st, host)
@@ -723,6 +727,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         SystemAction.ResetWindowPosition => app_set_toast(mut st, if host_reset_panel_position(host) { "Window position reset" } else { "Couldn't reset window position" }, now_ns)
         SystemAction.SearchFiles => app_enter_search_files(mut st, mut vs, host, "")
         SystemAction.SearchScreenshots => app_enter_screenshots(mut st, mut vs, host, now_ns)
+        SystemAction.Space { page } => app_enter_space(mut st, mut vs, host, page, "", now_ns)
         SystemAction.PickColor => {
             if st.demo {
                 app_set_toast(mut st, "Color picker disabled in demo", now_ns)

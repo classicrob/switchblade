@@ -195,9 +195,16 @@ layer PageFilePreviews: switchblade.FilePreviews {
     fn read(_host: switchblade.HostHandle) -> str { "" }
 }
 
+/// The page has no cloud drive.
+layer PageSpaceDrive: switchblade.SpaceDrive {
+    fn search(_host: switchblade.HostHandle, _seq: u64, _query: str) -> bool { false }
+    fn run(_host: switchblade.HostHandle, _id: u64, _args: Vec<str>) -> bool { false }
+    fn read(_host: switchblade.HostHandle) -> str { "" }
+}
+
 layer PageApp = {
     switchblade.Http.None, PageClipboard, switchblade.Windows.Demo, switchblade.Apps.Demo, switchblade.Store.None,
-    switchblade.Notify.None, PageText, switchblade.Shell.Demo, PageFilePreviews, switchblade.Input.Demo, switchblade.Calendar.Demo,
+    switchblade.Notify.None, PageText, switchblade.Shell.Demo, PageFilePreviews, PageSpaceDrive, switchblade.Input.Demo, switchblade.Calendar.Demo,
     switchblade.Contacts.Demo, switchblade.Tabs.Demo, switchblade.Devices.Demo, PageMachine,
     switchblade.Lookup.Demo, switchblade.Extensions.Demo, switchblade.Updater.Demo, PagePanel, PageControl,
     switchblade.PluginEntropyLive,
