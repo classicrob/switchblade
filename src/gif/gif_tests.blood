@@ -147,8 +147,17 @@ priv const GIF_FX_TWO: str = "{\"code\":200,\"message\":\"OK\",\"tweet\":{\"id\"
 test "fxtwitter answers resolve to the chosen video or explain why not" {
     assert gif_fxtwitter_url("jack", "20") == "https://api.fxtwitter.com/jack/status/20"
     assert gif_parse_fxtwitter(GIF_FX_TWO, 0) == FxPick.Video { url: "https://video.twimg.com/tweet_video/A.mp4", index: 1, count: 2 }
-    assert gif_parse_fxtwitter(GIF_FX_TWO, 2) == FxPick.Video { url: "https://video.twimg.com/ext_tw_video/B.mp4", index: 2, count: 2 }
-    assert gif_parse_fxtwitter(GIF_FX_TWO, 3) == FxPick.Failed { reason: "This post has only 2 videos." }
+    assert gif_parse_fxtwitter(GIF_FX_TWO, 1) == FxPick.Failed { reason: "Item 1 in this post isn’t a video or GIF." }
+    assert gif_parse_fxtwitter(GIF_FX_TWO, 2) == FxPick.Video { url: "https://video.twimg.com/tweet_video/A.mp4", index: 1, count: 2 }
+    assert gif_parse_fxtwitter(GIF_FX_TWO, 3) == FxPick.Video { url: "https://video.twimg.com/ext_tw_video/B.mp4", index: 2, count: 2 }
+    assert gif_parse_fxtwitter(GIF_FX_TWO, 4) == FxPick.Failed { reason: "This post has only 3 media items." }
+    let photo_then_video = "{\"code\":200,\"tweet\":{\"media\":{\"all\":[{\"type\":\"photo\",\"url\":\"https://pbs.twimg.com/media/a.jpg\"},{\"type\":\"video\",\"url\":\"https://video.twimg.com/v.mp4\"}]}}}"
+    assert gif_parse_fxtwitter(photo_then_video, 1) == FxPick.Failed { reason: "Item 1 in this post isn’t a video or GIF." }
+    assert gif_parse_fxtwitter(photo_then_video, 2) == FxPick.Video { url: "https://video.twimg.com/v.mp4", index: 1, count: 1 }
+    assert gif_parse_fxtwitter(photo_then_video, 3) == FxPick.Failed { reason: "This post has only 2 media items." }
+    let two_videos = "{\"code\":200,\"tweet\":{\"media\":{\"all\":[{\"type\":\"video\",\"url\":\"https://video.twimg.com/a.mp4\"},{\"type\":\"video\",\"url\":\"https://video.twimg.com/b.mp4\"}]}}}"
+    assert gif_parse_fxtwitter(two_videos, 2) == FxPick.Video { url: "https://video.twimg.com/b.mp4", index: 2, count: 2 }
+    assert gif_parse_fxtwitter(two_videos, 3) == FxPick.Failed { reason: "This post has only 2 videos." }
     let only_videos = "{\"code\":200,\"tweet\":{\"media\":{\"videos\":[{\"type\":\"video\",\"url\":\"https://video.twimg.com/v.mp4\"}]}}}"
     assert gif_parse_fxtwitter(only_videos, 0) == FxPick.Video { url: "https://video.twimg.com/v.mp4", index: 1, count: 1 }
     assert gif_parse_fxtwitter(only_videos, 2) == FxPick.Failed { reason: "This post has only one video." }
@@ -221,14 +230,14 @@ priv fn gif_test_argv(step: Option<GifStep>) -> str {
 
 test "the GIF step machine fetches an X post, downloads its video, then shrinks until it fits" {
     let j = GifJob {}
-    let req = gif_parse_request("https://x.com/vishalvinjapuri/status/2132360215660220769/video/2") ?? return ()
+    let req = gif_parse_request("https://x.com/vishalvinjapuri/status/2132360215660220769/video/3") ?? return ()
     let s1 = gif_test_argv(GifJob.begin(mut j, req, "/w", GIF_DEFAULT_MAX_BYTES, "", ""))
     assert j.stage is GifStage.Fetching && j.busy() && j.tool is GifTool.Curl
-    assert s1 == "curl -sSL --max-time 30 -A Switchblade -o /w/post.json https://api.fxtwitter.com/vishalvinjapuri/status/2132360215660220769"
-    assert j.status() == "Finding the video in @vishalvinjapuri · video 2’s post…"
+    assert s1 == "curl -sSL --proto =https --proto-redir =https --max-redirs 5 --max-time 30 -A Switchblade -o /w/post.json https://api.fxtwitter.com/vishalvinjapuri/status/2132360215660220769"
+    assert j.status() == "Finding the video in @vishalvinjapuri · video 3’s post…"
     let s2 = gif_test_argv(GifJob.advance(mut j, 0, "", GIF_FX_TWO, 0, Platform.Linux))
     assert j.stage is GifStage.Downloading && j.note == "video 2 of 2" && j.status() == "Downloading video 2 of 2…"
-    assert s2 == "curl -fsSL --max-time 240 --max-filesize 209715200 -A Switchblade -o /w/source.media https://video.twimg.com/ext_tw_video/B.mp4"
+    assert s2 == "curl -fsSL --proto =https,http --proto-redir =https,http --max-redirs 5 --max-time 240 --max-filesize 209715200 -A Switchblade -o /w/source.media https://video.twimg.com/ext_tw_video/B.mp4"
     let s3 = GifJob.advance(mut j, 0, "", "", 0, Platform.Linux) ?? return ()
     assert j.stage is GifStage.Encoding && s3.tool is GifTool.Ffmpeg && j.status() == "Encoding 480px · 15 fps…"
     assert std.text.join(s3.argv, " ").starts_with("ffmpeg -hide_banner -loglevel error -nostdin -y -t 30 -i /w/source.media -an -filter_complex fps=15,")
@@ -299,6 +308,14 @@ test "GIF tool failures say what is missing and how to install it" {
     let _ = GifJob.begin(mut x, xr, "/w", GIF_DEFAULT_MAX_BYTES, "", "")
     let _ = GifJob.advance(mut x, 0, "", "{\"code\":404}", 0, Platform.Linux)
     assert x.stage is GifStage.Failed && x.error == "That post doesn’t exist or is private."
+    // yt-dlp exits 0 when --max-filesize aborts a download; fail with the size error instead of encoding.
+    let big_msg = "[generic] video: Downloading webpage\nFile is larger than max-filesize (262144000 bytes > 209715200 bytes). Aborting.\n"
+    let big = GifJob {}
+    let br = gif_parse_request("https://example.com/video") ?? return ()
+    let _ = GifJob.begin(mut big, br, "/w", GIF_DEFAULT_MAX_BYTES, "", "")
+    assert GifJob.advance(mut big, 0, big_msg, "", 0, Platform.Linux) is .None
+    assert big.stage is GifStage.Failed && big.error == "The video is larger than 200 MB." && big.encodes == 0
+    assert gif_tool_error(GifTool.YtDlp, 1, big_msg, Platform.Linux) == "The video is larger than 200 MB."
     let e = GifJob {}
     let er = gif_parse_request("/m/a.mp4") ?? return ()
     let _ = GifJob.begin(mut e, er, "/w", GIF_DEFAULT_MAX_BYTES, "", "")

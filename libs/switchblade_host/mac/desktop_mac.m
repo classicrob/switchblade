@@ -267,6 +267,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
         if (vis) {
             (void)atomic_fetch_add_explicit(&g_hide_trim_gen, 1uLL, memory_order_release);
             atomic_store(&g_ax_perm_prompt_active, false);
+            if (!was_vis) desktop_perm_prompt_reset_on_show(&d->perm_guard, desktop_perm_prompt_mask());
             atomic_store(&d->last_show_ns, desktop_now_ns(d));
             if (win) {
                 if (!launcher_import_panel_active()) win.level = NSStatusWindowLevel;
@@ -434,7 +435,8 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
 uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || d->headless || !atomic_load(&d->visible)) return 0;
-    if (gui2_camera_perm_prompt_active()) return 1uLL;
+    uint64_t now = desktop_now_ns(d);
+    if (desktop_perm_prompt_suppresses(&d->perm_guard, desktop_perm_prompt_mask(), now)) return 1uLL;
     if (d->camera_ctrl && atomic_load(&d->camera_active)) {
         if (gui2_camera_status_code(d->camera_ctrl) == 2u) return 1uLL;
     }
@@ -442,13 +444,10 @@ uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
     @autoreleasepool {
         if ([NSColorPanel sharedColorPanelExists] && [[NSColorPanel sharedColorPanel] isVisible]) return 1uLL;
     }
-    if (gui2_sys_schedule_perm_prompt_active() || gui2_notify_perm_prompt_active() || gui2_contacts_perm_prompt_active()) return 1uLL;
-    if (gui2_bluetooth_perm_prompt_active() || gui2_tabs_perm_prompt_active()) return 1uLL;
     if (atomic_load(&g_ax_perm_prompt_active)) {
         if (!switchblade_mac_ax_is_trusted()) return 1uLL;
         atomic_store(&g_ax_perm_prompt_active, false);
     }
-    uint64_t now = desktop_now_ns(d);
     uint64_t last_show = atomic_load(&d->last_show_ns);
     if (now >= last_show && (now - last_show) < 180000000uLL) return 1uLL;
     return 0uLL;
@@ -473,9 +472,8 @@ uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     }
 }
 
-uint64_t switchblade_mac_import_review(uint64_t host, const uint8_t *text, uint64_t len, uint64_t ready, uint64_t skipped, uint64_t expanding) {
-    return launcher_import_review(host, text, len, ready, skipped, expanding);
-}
+uint64_t switchblade_mac_import_review(uint64_t host, const uint8_t *text, uint64_t len, uint64_t ready, uint64_t skipped, uint64_t expanding) { return launcher_import_review(host, text, len, ready, skipped, expanding); }
+int64_t switchblade_mac_import_password(uint64_t host, uint64_t retry, uint8_t *buf, uint64_t cap) { return launcher_import_password(host, retry, buf, cap); }
 int64_t switchblade_mac_pick_import(uint64_t host, uint8_t *buf, uint64_t cap) {
     if (host == 0) return 0;
     SwitchbladeDesktop *d = desktop_for(host);

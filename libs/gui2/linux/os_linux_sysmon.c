@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
 #include <linux/if_bridge.h>
+#include <net/if_arp.h>
 #include <linux/sockios.h>
 #include <net/if.h>
 #include <stdarg.h>
@@ -207,7 +208,8 @@ static bool sysmon_lin_uevent_is_stacked(const char *path, bool *opened) {
         if (strncmp(line, "DEVTYPE=", 8) != 0) continue;
         sysmon_lin_chomp(line);
         const char *dt = line + 8;
-        stacked = strcmp(dt, "bond") == 0 || strcmp(dt, "bridge") == 0 || strcmp(dt, "vlan") == 0;
+        stacked = strcmp(dt, "bond") == 0 || strcmp(dt, "bridge") == 0 ||
+                  strcmp(dt, "vlan") == 0 || strcmp(dt, "wireguard") == 0;
         break;
     }
     fclose(f);
@@ -241,11 +243,47 @@ static bool sysmon_lin_netns_is_bridge(SysmonLinBridges *br, const char *iface, 
     return false;
 }
 
-// True when `iface` is a Linux bond master, bridge, or 802.1Q VLAN interface.
-// Their counters duplicate the underlying port's bytes, so skipping them avoids
-// double-counting regardless of name. Also checks `<proc_net_dir>/vlan/<iface>`
-// and (for live `/sys/class/net` when an interface is absent from sysfs, e.g.
-// inside a network namespace without a remounted /sys) SIOCGIFBR.
+// True for a virtual layer-3 tunnel (ARPHRD_NONE, 65534) with no backing physical device/.
+// Keeps raw-IP WWAN modems (which expose a parent device/ symlink) and virtual Ethernet (type 1).
+static bool sysmon_lin_is_virtual_l3_tunnel(const char *sys_net_root, const char *iface, size_t len) {
+    char path[640];
+    int pn = snprintf(path, sizeof(path), "%s/%.*s/type", sys_net_root, (int)len, iface);
+    if (pn <= 0 || (size_t)pn >= sizeof(path)) return false;
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    char line[32] = { 0 };
+    bool got = fgets(line, sizeof(line), f) != NULL;
+    fclose(f);
+    if (!got) return false;
+    sysmon_lin_chomp(line);
+    char *endp = NULL;
+    unsigned long t = strtoul(line, &endp, 10);
+    if (endp == line || *endp != '\0' || t != (unsigned long)ARPHRD_NONE) return false;
+    pn = snprintf(path, sizeof(path), "%s/%.*s/device", sys_net_root, (int)len, iface);
+    struct stat st;
+    if (pn > 0 && (size_t)pn < sizeof(path) && lstat(path, &st) == 0) return false;
+    return true;
+}
+
+static bool sysmon_lin_netns_is_tunnel(const char *iface, size_t len) {
+    if (len >= IFNAMSIZ) return false;
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    memcpy(ifr.ifr_name, iface, len);
+    bool is_tun = (ioctl(fd, SIOCGIFHWADDR, &ifr) == 0) &&
+                  ((unsigned short)ifr.ifr_hwaddr.sa_family == (unsigned short)ARPHRD_NONE);
+    close(fd);
+    return is_tun;
+}
+
+// True when `iface` is a Linux bond master, bridge, 802.1Q VLAN, or VPN tunnel
+// (WireGuard, TUN/TAP such as tailscale0, or virtual ARPHRD_NONE). Their counters
+// duplicate the underlying interface's bytes, so skipping them avoids double-counting
+// regardless of name. Also checks `<proc_net_dir>/vlan/<iface>` and (for live
+// `/sys/class/net` when absent from sysfs, e.g. a netns without remounted /sys)
+// SIOCGIFBR and SIOCGIFHWADDR.
 static bool sysmon_lin_is_stacked_iface(const char *sys_net_root, const char *proc_net_dir,
                                         size_t proc_dir_len, bool live_netns,
                                         SysmonLinBridges *br, const char *iface, size_t len) {
@@ -260,15 +298,21 @@ static bool sysmon_lin_is_stacked_iface(const char *sys_net_root, const char *pr
         if (pn > 0 && (size_t)pn < sizeof(path) && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return true;
         pn = snprintf(path, sizeof(path), "%s/%.*s/bridge", sys_net_root, (int)len, iface);
         if (pn > 0 && (size_t)pn < sizeof(path) && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return true;
+        pn = snprintf(path, sizeof(path), "%s/%.*s/tun_flags", sys_net_root, (int)len, iface);
+        if (pn > 0 && (size_t)pn < sizeof(path) && stat(path, &st) == 0 && S_ISREG(st.st_mode)) return true;
         pn = snprintf(path, sizeof(path), "%s/%.*s/uevent", sys_net_root, (int)len, iface);
         if (pn > 0 && (size_t)pn < sizeof(path) && sysmon_lin_uevent_is_stacked(path, &in_sysfs)) return true;
+        if (sysmon_lin_is_virtual_l3_tunnel(sys_net_root, iface, len)) return true;
     }
     if (proc_net_dir && proc_dir_len > 0u && !(len == 6u && memcmp(iface, "config", 6u) == 0)) {
         int pn = snprintf(path, sizeof(path), "%.*s/vlan/%.*s",
                           (int)proc_dir_len, proc_net_dir, (int)len, iface);
         if (pn > 0 && (size_t)pn < sizeof(path) && stat(path, &st) == 0 && S_ISREG(st.st_mode)) return true;
     }
-    if (live_netns && !in_sysfs && sysmon_lin_netns_is_bridge(br, iface, len)) return true;
+    if (live_netns && !in_sysfs) {
+        if (sysmon_lin_netns_is_bridge(br, iface, len)) return true;
+        if (sysmon_lin_netns_is_tunnel(iface, len)) return true;
+    }
     return false;
 }
 

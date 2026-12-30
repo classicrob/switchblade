@@ -33,6 +33,7 @@ pub struct DevInspectModel {
 
 pub struct DevInspectBody {
     pub valid: bool = false
+    pub measured: bool = false
     pub cols: u64 = 0
     pub is_code: bool = false
     pub code_lines: Vec<SyntaxLine> = []
@@ -52,6 +53,7 @@ pub struct DevInspectState {
     pub cache_now_s: i64 = 0
     pub cache_tz_offset_s: i64 = 0
     pub cache_target_tz_offset_s: Option<i64> = .None
+    pub cache_cron_offsets_s: Vec<i64> = []
     pub cache_model: Option<DevInspectModel> = .None
     pub cache_body: DevInspectBody = DevInspectBody {}
 }
@@ -64,6 +66,7 @@ pub fn DevInspectState.close(mut s: DevInspectState) {
     s.cache_valid = false
     s.cache_query = ""
     s.cache_target_tz_offset_s = .None
+    s.cache_cron_offsets_s = []
     s.cache_model = .None
     s.cache_body = DevInspectBody {}
 }
@@ -384,14 +387,29 @@ priv fn di_ipv4_binary(ip: u64) -> str {
 priv fn di_ipv4_scope(net: u64) -> str {
     let a = (net >> 24) & 255
     let b = (net >> 16) & 255
-    if a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) {
+    let c = (net >> 8) & 255
+    if a == 0 {
+        "This Network"
+    } else if a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) {
         "Private (RFC 1918)"
+    } else if a == 100 && b >= 64 && b <= 127 {
+        "CGNAT (RFC 6598)"
     } else if a == 127 {
         "Loopback"
     } else if a == 169 && b == 254 {
         "Link-Local"
+    } else if a == 192 && b == 0 && c == 0 {
+        "IETF Protocol"
+    } else if (a == 192 && b == 0 && c == 2) || (a == 198 && b == 51 && c == 100) || (a == 203 && b == 0 && c == 113) {
+        "Documentation"
+    } else if a == 198 && (b == 18 || b == 19) {
+        "Benchmarking"
     } else if a >= 224 && a <= 239 {
         "Multicast"
+    } else if net == 0xffff_ffff {
+        "Limited Broadcast"
+    } else if a >= 240 {
+        "Reserved"
     } else {
         "Public"
     }
@@ -509,16 +527,17 @@ priv fn di_inspect_color(query: str) -> Option<DevInspectModel> {
         })
 }
 
-/// Build a `DevInspectModel` for `query` using `tz_offset_s` for the current local offset and
-/// `target_tz_offset_s` (when provided) for a timestamp query's target-instant local DST offset.
-priv fn dev_inspect_build_tz(query: str, now_s: i64, tz_offset_s: i64, target_tz_offset_s: Option<i64>) -> Option<DevInspectModel> {
+/// Build a `DevInspectModel` for `query` using `tz_offset_s` for the current local offset,
+/// `target_tz_offset_s` for a timestamp query's target-instant DST offset, and `cron_offsets_s`
+/// for each upcoming cron run's local DST offset.
+priv fn dev_inspect_build_tz(query: str, now_s: i64, tz_offset_s: i64, target_tz_offset_s: Option<i64>, cron_offsets_s: Vec<i64>) -> Option<DevInspectModel> {
     let trimmed = std.text.trim(query)
     if trimmed.len() < 2 { return .None }
     if di_inspect_jwt(trimmed, now_s) is .Some(m) { return .Some(m) }
     if di_inspect_json(trimmed) is .Some(m) { return .Some(m) }
     if di_inspect_url(trimmed) is .Some(m) { return .Some(m) }
     if di_inspect_cidr(trimmed) is .Some(m) { return .Some(m) }
-    if di_inspect_cron(trimmed, now_s, tz_offset_s) is .Some(m) { return .Some(m) }
+    if di_inspect_cron(trimmed, now_s, tz_offset_s, cron_offsets_s) is .Some(m) { return .Some(m) }
     if di_inspect_base64(trimmed) is .Some(m) { return .Some(m) }
     if di_inspect_timestamp(trimmed, now_s, target_tz_offset_s ?? tz_offset_s) is .Some(m) { return .Some(m) }
     di_inspect_color(trimmed)
@@ -526,5 +545,5 @@ priv fn dev_inspect_build_tz(query: str, now_s: i64, tz_offset_s: i64, target_tz
 
 /// Build a `DevInspectModel` for `query` at `now_s` (UTC `tz_offset_s = 0`).
 priv fn dev_inspect_build(query: str, now_s: i64) -> Option<DevInspectModel> {
-    dev_inspect_build_tz(query, now_s, 0, .None)
+    dev_inspect_build_tz(query, now_s, 0, .None, [])
 }

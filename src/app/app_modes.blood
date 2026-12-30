@@ -165,9 +165,10 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
         }
         RowActionKind.SaveClipSnippet => app_clip_save_snippet(mut st, ci, now_ns)
         RowActionKind.StackEnqueue => {
-            let depth = clip_stack_push(mut st.clipboard, cid)
+            let _ = clip_stack_push(mut st.clipboard, cid)
+            let pos = clip_stack_pos(st.clipboard, cid)
             host_haptic(host, HapticKind.Alignment)
-            app_set_toast(mut st, "Paste Stack: #$depth (⇧↵ to paste next)", now_ns)
+            app_set_toast(mut st, "Paste Stack: #$pos (⇧↵ to paste next)", now_ns)
         }
         RowActionKind.ClipStripUrl | RowActionKind.ClipPrettyJson | RowActionKind.ClipSingleLine | RowActionKind.ClipTrim | RowActionKind.ClipTitleCase | RowActionKind.ClipUpper | RowActionKind.ClipLower => {
             let raw = st.clipboard.items[ci].text.clone()

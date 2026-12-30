@@ -139,7 +139,27 @@ priv fn di_cron_field_desc(f: str, unit: str, is_dow: bool) -> str {
     f.clone()
 }
 
-priv fn di_inspect_cron(trimmed: str, now_s: i64, tz_offset_s: i64) -> Option<DevInspectModel> {
+/// Resolve the local UTC offset in force at each of a cron query's next 5 local wall-clock runs
+/// when the active `Clock` matches `fallback_s` at `now_s` (so synthetic `tz_offset_s` stays honored).
+priv fn di_cron_run_offsets_s(query: str, now_s: i64, fallback_s: i64) -> Vec<i64> needs { std.sys.Clock } {
+    let trimmed = std.text.trim(query)
+    if eval_cron(trimmed) is .None { return [] }
+    let parts = split_query_terms(trimmed)
+    if parts.len() != 5 { return [] }
+    if dt_local_offset_at(now_s, fallback_s) != fallback_s { return [] }
+    let fields = CronFields { minute: parts[0].clone(), hour: parts[1].clone(), dom: parts[2].clone(), month: parts[3].clone(), dow: parts[4].clone() }
+    let runs = cron_next_runs(fields, now_s, fallback_s, 5)
+    let out: Vec<i64> = Vec.with_capacity(runs.len())
+    for r in runs {
+        let wall_s = r + fallback_s
+        let off0 = dt_local_offset_at(wall_s - fallback_s, fallback_s)
+        let off = dt_local_offset_at(wall_s - off0, off0)
+        out.push(off)
+    }
+    out
+}
+
+priv fn di_inspect_cron(trimmed: str, now_s: i64, tz_offset_s: i64, run_offsets_s: Vec<i64>) -> Option<DevInspectModel> {
     let ans = eval_cron(trimmed) ?? return .None
     let parts = split_query_terms(trimmed)
     if parts.len() != 5 { return .None }
@@ -165,16 +185,19 @@ priv fn di_inspect_cron(trimmed: str, now_s: i64, tz_offset_s: i64) -> Option<De
     ]
 
     let lines: Vec<str> = []
+    let first_utc_s: i64 = 0
     for i: u64 in 0..runs.len() {
-        let r = runs[i]
-        let loc_s = r + tz_offset_s
+        let loc_s = runs[i] + tz_offset_s
+        let off_s = if i < run_offsets_s.len() { run_offsets_s[i] } else { tz_offset_s }
+        let utc_s = loc_s - off_s
+        if i == 0 { first_utc_s = utc_s }
         let day = dt_floor_div(loc_s, DT_DAY_S)
         let tod = dt_floor_mod(loc_s, DT_DAY_S)
-        let zlbl = if tz_offset_s == 0 { "UTC" } else { dt_utc_label(tz_offset_s) }
-        lines.push("${i + 1}. ${weekday_name(day)} ${dt_ymd(day)} ${dt_hm24(tod)} $zlbl · ${dt_relative(r, now_s)}")
+        let zlbl = if off_s == 0 { "UTC" } else { dt_utc_label(off_s) }
+        lines.push("${i + 1}. ${weekday_name(day)} ${dt_ymd(day)} ${dt_hm24(tod)} $zlbl · ${dt_relative(utc_s, now_s)}")
     }
     let (status_pill, status_tone): (str, u8) = if runs.len() > 0 {
-        ("Next ${dt_relative(runs[0], now_s)}", 1)
+        ("Next ${dt_relative(first_utc_s, now_s)}", 1)
     } else {
         ("No upcoming run", 2)
     }

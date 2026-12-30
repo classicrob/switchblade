@@ -483,7 +483,7 @@ test "decimal power-of-10 conversions avoid f64 rounding drift" {
     assert conv_answer("0.0 TB to B").copy_text == "0"
     assert conv_answer("1 B to TB").copy_text == "1e-12"
     assert conv_answer("999999 B to MB").copy_text == "1"
-    assert conv_answer("50 B to MB").copy_text == "0.0001"
+    assert conv_answer("50 B to MB").copy_text == "5e-5"
     assert conv_answer("1.001 km to mm").copy_text == "1001000"
 }
 

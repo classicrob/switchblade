@@ -331,3 +331,30 @@ test "hidden Tick wake syncs snippets and Hyperkey, stops polling while untruste
         }
     }
 }
+
+test "SummonFingerprint hashes quicklink and snippet content changes without TSV encoding" {
+    provide { AppTest } {
+        let st = test_launcher(ViewMode.Root, false)
+        st.catalog.quicklinks = merge_quicklinks_tsv("docs\tDocs\thttps://example.com/?q={query}\tbook\tSafari\n")
+        st.catalog.snippets = SnippetStore.decode_tsv("SWITCHBLADE_SNIPPETS_V1\n;hi\tHi\ttext.quote\thello\n")
+        let base = SummonFingerprint.capture(st)
+        assert SummonFingerprint.capture(st) == base
+
+        // Reloading identical content keeps the same fingerprint.
+        st.catalog.quicklinks = merge_quicklinks_tsv("docs\tDocs\thttps://example.com/?q={query}\tbook\tSafari\n")
+        st.catalog.snippets = SnippetStore.decode_tsv("SWITCHBLADE_SNIPPETS_V1\n;hi\tHi\ttext.quote\thello\n")
+        assert SummonFingerprint.capture(st) == base
+
+        // Quicklink field change (including optional app) changes quicklinks_hash only.
+        st.catalog.quicklinks = merge_quicklinks_tsv("docs\tDocs\thttps://example.com/?q={query}\tbook\tFirefox\n")
+        let ql_changed = SummonFingerprint.capture(st)
+        assert ql_changed.quicklinks_hash != base.quicklinks_hash
+        assert ql_changed.snippets_hash == base.snippets_hash
+
+        // Snippet content change changes snippets_hash only.
+        st.catalog.snippets = SnippetStore.decode_tsv("SWITCHBLADE_SNIPPETS_V1\n;hi\tHi\ttext.quote\thello!\n")
+        let sn_changed = SummonFingerprint.capture(st)
+        assert sn_changed.snippets_hash != base.snippets_hash
+        assert sn_changed.quicklinks_hash == ql_changed.quicklinks_hash
+    }
+}

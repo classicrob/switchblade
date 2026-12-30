@@ -76,6 +76,7 @@ pub struct ScriptCmd {
     pub icon_dark_path: str = ""
     pub mode: ScriptMode
     pub input: ScriptInput = ScriptInput.None
+    pub needs_confirmation: bool = false
     pub takes_arg: bool = false
     pub arg_placeholder: str = ""
     pub args: Vec<ScriptArg> = []
@@ -332,6 +333,7 @@ priv fn parse_script_metadata_for(id: ScriptId, path: str, head_text: str, home:
     let icon_dark_path: str = ""
     let mode = ScriptMode.Compact
     let input = ScriptInput.None
+    let needs_confirmation = false
     let arg_slots: Vec<Option<ScriptArg>> = [.None, .None, .None]
     let cwd: str = ""
     let kws: str = ""
@@ -349,6 +351,7 @@ priv fn parse_script_metadata_for(id: ScriptId, path: str, head_text: str, home:
             if kv.key == "title" { title = kv.value.clone() }
             else if kv.key == "mode" { mode = script_mode_parse(kv.value) }
             else if kv.key == "input" { input = script_input_parse(kv.value) }
+            else if kv.key == "needsconfirmation" { needs_confirmation = std.text.lower(script_unquote(kv.value)) == "true" }
             else if script_arg_slot(kv.key) is .Some(slot) {
                 if script_parse_raycast_arg(kv.value, slot) is .Some(spec) {
                     arg_slots[slot.to_u64()] = .Some(spec)
@@ -404,6 +407,7 @@ priv fn parse_script_metadata_for(id: ScriptId, path: str, head_text: str, home:
         icon_dark_path,
         mode,
         input,
+        needs_confirmation,
         takes_arg,
         arg_placeholder,
         args,

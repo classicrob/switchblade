@@ -144,8 +144,11 @@ static bool sb_text_shaped_push(Gui2LinuxText *t, uint32_t *io_n, SbShapedGlyph 
 }
 
 static float sb_text_ft_glyph_adv(FontSlot *fs, uint32_t gid) {
-    if (fs && fs->ft_face && FT_Load_Glyph(fs->ft_face, gid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
-        return (float)fs->ft_face->glyph->advance.x / 64.0f;
+    if (!fs || !fs->ft_face) return 0.0f;
+    FT_Int32 flags = fs->is_color ? FT_LOAD_COLOR : (FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
+    if (FT_Load_Glyph(fs->ft_face, gid, flags) == 0) {
+        float sc = (fs->bitmap_scale > 0.0f) ? fs->bitmap_scale : 1.0f;
+        return ((float)fs->ft_face->glyph->advance.x / 64.0f) * sc;
     }
     return 0.0f;
 }
@@ -173,12 +176,13 @@ static float sb_text_flush_fallback(
     unsigned int fn = 0u;
     hb_glyph_info_t *fi = hb_buffer_get_glyph_infos(t->hb_fb_buf, &fn);
     hb_glyph_position_t *fp = hb_buffer_get_glyph_positions(t->hb_fb_buf, &fn);
+    float sc = (fs->bitmap_scale > 0.0f) ? fs->bitmap_scale : 1.0f;
     float adv = 0.0f;
     for (unsigned int k = 0u; k < fn; k++) {
-        float xa = (float)fp[k].x_advance / 64.0f;
+        float xa = ((float)fp[k].x_advance / 64.0f) * sc;
         SbShapedGlyph g = {
             .font = fs, .gid = fi[k].codepoint, .cluster = fi[k].cluster,
-            .x_adv = xa, .x_off = (float)fp[k].x_offset / 64.0f, .y_off = (float)fp[k].y_offset / 64.0f,
+            .x_adv = xa, .x_off = ((float)fp[k].x_offset / 64.0f) * sc, .y_off = ((float)fp[k].y_offset / 64.0f) * sc,
         };
         if (sb_text_shaped_push(t, io_n, g)) adv += xa;
     }

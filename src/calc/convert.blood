@@ -237,8 +237,8 @@ priv const CONV_PFX_VOLUME: [(str, str); 15] = [
     ("teaspoons", "tsp"), ("tsp", "tsp"), ("floz", "floz"), ("fl oz", "floz"),
 ]
 priv const CONV_PFX_TIME: [(str, str); 13] = [
-    ("milliseconds", "ms"), ("ms", "ms"), ("seconds", "s"), ("sec", "s"),
-    ("minutes", "min"), ("hours", "hr"), ("hr", "hr"), ("days", "d"),
+    ("minutes", "min"), ("milliseconds", "ms"), ("ms", "ms"), ("seconds", "s"), ("sec", "s"),
+    ("hours", "hr"), ("hr", "hr"), ("days", "d"),
     ("weeks", "wk"), ("wk", "wk"), ("months", "mo"), ("years", "yr"), ("yr", "yr"),
 ]
 priv const CONV_PFX_SPEED: [(str, str); 8] = [
@@ -328,6 +328,9 @@ priv fn conv_resolve_target(from_unit: ConvUnit, dst_text: str, rates: RateTable
     if from_unit.kind is ConvKind.Css && dst_text == "pt" {
         return conv_match("csspt")
     }
+    if from_unit.kind is ConvKind.Time && dst_text == "m" {
+        return conv_match("min")
+    }
     if moneyy {
         if conv_match_extra_fiat(dst_text, rates) is .Some(fx) { return .Some(fx) }
     }
@@ -405,8 +408,7 @@ priv fn conv_counterpart(u: ConvUnit, value: f64, rates: RateTable, default_curr
 
 
 priv fn conv_parse_query(raw: str, lower: str, rates: RateTable, default_currency: str) -> Option<ConvQuery> {
-    if conv_currency_symbol_at(lower, 0) is .Some((code, start_at)) {
-        let num = conv_parse_money_number(lower, skip_spaces(lower, start_at), false) ?? return Option<ConvQuery>.None
+    if conv_parse_prefix_money(lower, 0) is .Some((code, num)) {
         let from_unit = conv_match_with(code, rates) ?? return Option<ConvQuery>.None
         return conv_tail_query(raw, lower, num, from_unit, skip_spaces(lower, num.end), rates, default_currency, false)
     }
@@ -467,10 +469,14 @@ priv fn conv_query(value: f64, from: ConvUnit, to: ConvUnit, implicit: bool) -> 
     Option<ConvQuery>.Some(ConvQuery { value, from: from.clone(), to: to.clone(), implicit })
 }
 
-/// Four fractional digits at most, falling back to scientific notation for tiny non-zero values, never "-0".
+/// Up to four fractional digits at or above 0.01, four significant digits down to 0.0001, and
+/// scientific notation below 0.0001; trailing zeros are trimmed and "-0" is never emitted.
 priv fn conv_format(x: f64) -> str {
     if x == 0.0 { return "0" }
-    let out: str = fmt_decimal_trimmed(x, 4)
+    let a = x.abs()
+    if a < 0.0001 { return fmt_sci(x, 3) }
+    let digits: u8 = if a >= 0.01 { 4 } else if a >= 0.001 { 6 } else { 7 }
+    let out: str = fmt_decimal_trimmed(x, digits)
     if out == "0" { fmt_sci(x, 3) } else { out }
 }
 
@@ -654,7 +660,11 @@ priv fn eval_convert_in(query: str, rates: RateTable, default_currency: str, fmt
         let crypto_title: str = "${locale_group_number(crypto_copy, fmt.numbers)} $to_code"
         return Option<ConvertAnswer>.Some(ConvertAnswer { title: crypto_title, subtitle, copy_text: crypto_copy, category, note })
     }
-    let copy_text: str = if exact_lit { conv_exact_pow10(lower, parts.from, parts.to) ?? conv_format(result) } else { conv_format(result) }
+    let copy_text: str = if exact_lit {
+        conv_exact_pow10(lower, parts.from, parts.to) ?? conv_format(result)
+    } else {
+        conv_exact_pow10_expr(text, lower, parts.to, rates) ?? conv_format(result)
+    }
     let title: str = "$copy_text ${parts.to.label}"
     let subtitle: str = "${conv_format(parts.value)} ${parts.from.label}"
     let note: str = if parts.implicit && parts.from.label == "B" { conv_bytes_note(parts.value, parts.to.label) } else { "" }

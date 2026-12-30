@@ -232,6 +232,159 @@ static void test_vcard_21_bare_labels(void) {
     free(o30.p);
 }
 
+static void test_vcard_apple_omit_year(void) {
+    static const struct {
+        const char *bday;
+        const char *want_ymd;
+        const char *what;
+    } cases[] = {
+        { "BDAY:--0315", "0\t3\t15", "vcard yearless --0315" },
+        { "BDAY;X-APPLE-OMIT-YEAR=1604:1604-03-15", "0\t3\t15", "apple omit year 1604" },
+        { "BDAY;VALUE=date;x-apple-omit-year=\"1604\":16040315", "0\t3\t15", "apple omit year quoted compact" },
+        { "BDAY;X-APPLE-OMIT-YEAR=1604:1990-03-15", "1990\t3\t15", "apple omit year mismatch keeps real year" },
+        { "BDAY:1990-03-15", "1990\t3\t15", "real birth year kept" },
+        { "BDAY:1604-03-15", "1604\t3\t15", "1604 without omit parameter kept" },
+    };
+    for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char card[256];
+        char want[256];
+        snprintf(card, sizeof(card),
+                 "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Example;Ann;;;\r\nFN:Ann Example\r\n%s\r\nEND:VCARD\r\n",
+                 cases[i].bday);
+        snprintf(want, sizeof(want),
+                 "C\tann.vcf\tAnn Example\tAnn\tExample\t\t\t\t%s\tann.vcf\n",
+                 cases[i].want_ymd);
+        SbOut out;
+        sb_out_init(&out);
+        sb_vcard_parse(card, "ann.vcf", &out);
+        assert_eq(out.p, want, cases[i].what);
+        free(out.p);
+    }
+}
+
+static void test_vcard_address_pobox_and_extended(void) {
+    static const char vcf[] =
+        "BEGIN:VCARD\r\n"
+        "VERSION:3.0\r\n"
+        "N:Example;Ann;;;\r\n"
+        "FN:Ann Example\r\n"
+        "ADR;TYPE=WORK:;Suite 500;1 Main St;Redmond;WA;98052;USA\r\n"
+        "ADR;TYPE=HOME:PO Box 42;;;Redmond;WA;98052;USA\r\n"
+        "ADR;TYPE=POSTAL:PO Box 9;Floor 3;10 Oak Ave;Seattle;WA;98101;USA\r\n"
+        "ADR;TYPE=OTHER:PO Box 7;;;;;;\r\n"
+        "END:VCARD\r\n";
+
+    SbOut out;
+    sb_out_init(&out);
+    sb_vcard_parse(vcf, "ann.vcf", &out);
+    assert_eq(
+        out.p,
+        "C\tann.vcf\tAnn Example\tAnn\tExample\t\t\t\t0\t0\t0\tann.vcf\n"
+        "A\twork\t1 Main St\\nSuite 500\\nRedmond, WA 98052\\nUSA\n"
+        "A\thome\tPO Box 42\\nRedmond, WA 98052\\nUSA\n"
+        "A\tpostal\t10 Oak Ave\\nFloor 3\\nPO Box 9\\nSeattle, WA 98101\\nUSA\n"
+        "A\tother\tPO Box 7\n",
+        "vcard address po box and extended");
+    free(out.p);
+}
+
+static void test_contact_xml_address_pobox_and_extended(void) {
+    static const char xml[] =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<c:contact c:Version=\"1\" xmlns:c=\"http://schemas.microsoft.com/Contact\">"
+        "<c:NameCollection><c:Name><c:FormattedName>Ann Example</c:FormattedName>"
+        "<c:FamilyName>Example</c:FamilyName><c:GivenName>Ann</c:GivenName></c:Name></c:NameCollection>"
+        "<c:PhysicalAddressCollection>"
+        "<c:PhysicalAddress><c:Country>USA</c:Country><c:PostalCode>98052</c:PostalCode>"
+        "<c:Region>WA</c:Region><c:Locality>Redmond</c:Locality>"
+        "<c:Street>1 Main St</c:Street><c:ExtendedAddress>Suite 500</c:ExtendedAddress>"
+        "<c:LabelCollection><c:Label>Business</c:Label></c:LabelCollection></c:PhysicalAddress>"
+        "<c:PhysicalAddress><c:Country>USA</c:Country><c:PostalCode>98052</c:PostalCode>"
+        "<c:Region>WA</c:Region><c:Locality>Redmond</c:Locality>"
+        "<c:POBox>PO Box 42</c:POBox>"
+        "<c:LabelCollection><c:Label>Personal</c:Label></c:LabelCollection></c:PhysicalAddress>"
+        "</c:PhysicalAddressCollection></c:contact>\n";
+
+    static const char box_only[] =
+        "<c:contact xmlns:c=\"http://schemas.microsoft.com/Contact\">"
+        "<c:NameCollection><c:Name><c:FormattedName>Ann Example</c:FormattedName></c:Name></c:NameCollection>"
+        "<c:PhysicalAddressCollection><c:PhysicalAddress><c:POBox>PO Box 42</c:POBox>"
+        "<c:LabelCollection><c:Label>Personal</c:Label></c:LabelCollection>"
+        "</c:PhysicalAddress></c:PhysicalAddressCollection></c:contact>";
+
+    SbOut out, box_out;
+    sb_out_init(&out);
+    sb_out_init(&box_out);
+    sb_contact_from_xml(xml, "ann.contact", &out);
+    sb_contact_from_xml(box_only, "box-only.contact", &box_out);
+    assert_eq(
+        out.p,
+        "C\tann.contact\tAnn Example\tAnn\tExample\t\t\t\t0\t0\t0\tann.contact\n"
+        "A\tbusiness\t1 Main St\\nSuite 500\\nRedmond, WA 98052\\nUSA\n"
+        "A\tpersonal\tPO Box 42\\nRedmond, WA 98052\\nUSA\n",
+        "contact xml address po box and extended");
+    assert_eq(
+        box_out.p,
+        "C\tbox-only.contact\tAnn Example\t\t\t\t\t\t0\t0\t0\tbox-only.contact\n"
+        "A\tpersonal\tPO Box 42\n",
+        "contact xml po box only");
+    free(out.p);
+    free(box_out.p);
+}
+
+static void test_vcard_21_charsets(void) {
+    static const char latin1_vcf[] =
+        "BEGIN:VCARD\r\n"
+        "VERSION:2.1\r\n"
+        "N;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:M=FCller;J=F6rg;;;\r\n"
+        "FN;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:J=F6rg M=FCller\r\n"
+        "ORG;CHARSET=\"latin1\";ENCODING=QUOTED-PRINTABLE:Caf=E9 GmbH;R&D\r\n"
+        "ADR;HOME;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:;;Stra=DFe 5;K=F6ln;;50667;Germany\r\n"
+        "END:VCARD\r\n";
+
+    static const char utf8_vcf[] =
+        "BEGIN:VCARD\r\n"
+        "VERSION:2.1\r\n"
+        "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:M=C3=BCller;J=C3=B6rg;;;\r\n"
+        "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:J=C3=B6rg M=C3=BCller\r\n"
+        "ORG;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Caf=C3=A9 GmbH;R&D\r\n"
+        "ADR;HOME;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:;;Stra=C3=9Fe 5;K=C3=B6ln;;50667;Germany\r\n"
+        "END:VCARD\r\n";
+
+    SbOut ol, ou;
+    sb_out_init(&ol);
+    sb_out_init(&ou);
+    sb_vcard_parse(latin1_vcf, "joerg.vcf", &ol);
+    sb_vcard_parse(utf8_vcf, "joerg.vcf", &ou);
+    assert_eq(ol.p, ou.p, "vcard 2.1 iso-8859-1 matches utf-8");
+    free(ol.p);
+    free(ou.p);
+
+    static const char cp1252_and_latin9[] =
+        "BEGIN:VCARD\r\n"
+        "VERSION:2.1\r\n"
+        "FN;CHARSET=WINDOWS-1252;ENCODING=QUOTED-PRINTABLE:O=92Neill =80 C=9Cur =E9\r\n"
+        "TITLE;CHARSET=ISO-8859-15;ENCODING=QUOTED-PRINTABLE:=A6=BD=A4\r\n"
+        "NICKNAME;CHARSET=ISO-8859-1:J\xF6rg\r\n"
+        "ORG;CHARSET=ISO-8859-1:J\xC3\xB6rg AG\r\n"
+        "END:VCARD\r\n";
+
+    SbOut oc;
+    sb_out_init(&oc);
+    sb_vcard_parse(cp1252_and_latin9, "mix.vcf", &oc);
+    assert_eq(
+        oc.p,
+        "C\tmix.vcf\tO\xE2\x80\x99Neill \xE2\x82\xAC C\xC5\x93ur \xC3\xA9\t\t\t"
+        "J\xC3\xB6rg\tJ\xC3\xB6rg AG\t\xC5\xA0\xC5\x93\xE2\x82\xAC\t0\t0\t0\tmix.vcf\n",
+        "vcard 2.1 cp1252, latin9, raw latin1, and no double-encoding");
+    free(oc.p);
+
+    // Truncation must never leave a split UTF-8 sequence.
+    char small[4] = { (char)0xF6, (char)0xFC, 0, 0 };
+    sb_vcard_transcode_inplace(small, sizeof(small), SB_VCARD_CS_LATIN1, true);
+    assert_eq(small, "\xC3\xB6", "charset transcode stops on code point boundary");
+}
+
 int main(void) {
     test_contact_xml_schema_fields();
     test_contact_xml_anniversary_org_and_modifiers();
@@ -239,6 +392,10 @@ int main(void) {
     test_vcard_21_quoted_printable();
     test_vcard_21_qp_edge_cases();
     test_vcard_21_bare_labels();
+    test_vcard_apple_omit_year();
+    test_vcard_address_pobox_and_extended();
+    test_contact_xml_address_pobox_and_extended();
+    test_vcard_21_charsets();
     puts("contacts_win_core_test: ok");
     return 0;
 }

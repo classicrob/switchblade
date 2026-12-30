@@ -240,8 +240,8 @@ priv fn view_emit_stock_card(
             view_ink_text(mut vs, pr.offset(0.0, 3.5).with_h(17.0), clip, stock_range_label(r_enum), TYPE_CHIP, 1, 1, Ink.Quiet, State.Rest)
         }
     }
-    if ready && q.prev_close_cents > 0 {
-        let prev_lbl = "Prev ${stock_fmt_price(q.prev_close_cents, q.decimals, q.currency)}"
+    if ready && q.session_prev_close_cents > 0 {
+        let prev_lbl = "Prev ${stock_fmt_price(q.session_prev_close_cents, q.decimals, q.currency)}"
         view_ink_text(mut vs, ui.Rect { x: rx - 160.0, y: card.y + 84.0, w: 160.0, h: 16.0 }, clip, prev_lbl, TYPE_MICRO, WEIGHT_TABULAR, 2, Ink.Faint, State.Rest)
     }
 
@@ -347,7 +347,7 @@ priv fn view_emit_stock_card(
     let w_52: f32 = 216.0
     let w_vol: f32 = (rx - lx) - w_day - w_prev - w_52
     let day_rng = if ready && q.day_lo_cents > 0 { "${stock_fmt_price(q.day_lo_cents, q.decimals, q.currency)} – ${stock_fmt_price(q.day_hi_cents, q.decimals, q.currency)}" } else { "—" }
-    let prev_s = if ready && q.prev_close_cents > 0 { stock_fmt_price(q.prev_close_cents, q.decimals, q.currency) } else { "—" }
+    let prev_s = if ready && q.session_prev_close_cents > 0 { stock_fmt_price(q.session_prev_close_cents, q.decimals, q.currency) } else { "—" }
     let w52_rng = if ready && q.w52_lo_cents > 0 { "${stock_fmt_price(q.w52_lo_cents, q.decimals, q.currency)} – ${stock_fmt_price(q.w52_hi_cents, q.decimals, q.currency)}" } else { "—" }
     let vol_s = if ready { stock_fmt_volume(q.volume) } else { "—" }
     stock_emit_stat_cell(mut vs, lx, stats_y, w_day - 10.0, "DAY RANGE", day_rng, clip)

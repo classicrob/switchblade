@@ -80,6 +80,7 @@ pub enum HostReadOp {
     ScanScripts
     ScriptRead
     ScreenOcrRead
+    ScreenCaptureRead
     AudioRead
     CameraDevices
     CameraSnap
@@ -105,7 +106,7 @@ pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
         HostReadOp.ClipboardSource | HostReadOp.EmojiSemanticQuery | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger => 260
         HostReadOp.AppIconPath | HostReadOp.ClipboardPollImage | HostReadOp.ReadClipboardImage | HostReadOp.CameraSnap => 1024
         HostReadOp.CameraDevices => 2048
-        HostReadOp.CameraScanRead | HostReadOp.MediaRead | HostReadOp.UpdateEnv => 4096
+        HostReadOp.CameraScanRead | HostReadOp.MediaRead | HostReadOp.UpdateEnv | HostReadOp.ScreenCaptureRead => 4096
         HostReadOp.ReadActiveBrowserTab | HostReadOp.WindowMetricsRead { .. } => WINDOW_METRICS_BUF_CAP
         HostReadOp.AppsForFile | HostReadOp.AudioRead | HostReadOp.DropRead => 16384
         HostReadOp.AxReadContext => 20480
@@ -120,9 +121,9 @@ pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
         HostReadOp.MenuItemsRequest { .. } => 2048
         HostReadOp.MenuItemsRead => MENU_ITEMS_READ_BUF_CAP
         HostReadOp.HyperkeyMapping => HYPERKEY_READ_BUF_CAP
-        HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste => 262144
+        HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste => 262144
         HostReadOp.ScanApps | HostReadOp.WatchDrainApps => 1_048_576
-        HostReadOp.StorageRead | HostReadOp.ScheduleRead | HostReadOp.CtlCall => 524288
+        HostReadOp.ListProcesses | HostReadOp.StorageRead | HostReadOp.ScheduleRead | HostReadOp.CtlCall => 524288
         HostReadOp.ContactsRead => CONTACTS_READ_BUF_CAP
         HostReadOp.SysmonRead => SYSMON_READ_CAP
     }
@@ -137,7 +138,7 @@ priv fn HostReadOp.is_single_line(op: HostReadOp) -> bool {
         HostReadOp.ScanApps | HostReadOp.WatchDrainApps | HostReadOp.WatchDrainFiles | HostReadOp.RunningApps | HostReadOp.AppsForFile
         | HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste | HostReadOp.DropRead | HostReadOp.AxReadContext
         | HostReadOp.DictLookup | HostReadOp.DictRead
-        | HostReadOp.ScheduleRead | HostReadOp.ScanScripts | HostReadOp.ScriptRead | HostReadOp.ScreenOcrRead
+        | HostReadOp.ScheduleRead | HostReadOp.ScanScripts | HostReadOp.ScriptRead | HostReadOp.ScreenOcrRead | HostReadOp.ScreenCaptureRead
         | HostReadOp.StorageRead | HostReadOp.AudioRead | HostReadOp.CameraDevices | HostReadOp.MediaRead | HostReadOp.TabsRead | HostReadOp.WindowsRead | HostReadOp.UninstallRead | HostReadOp.BluetoothRead
         | HostReadOp.MenuItemsRead | HostReadOp.HyperkeyMapping
         | HostReadOp.UpdateEnv | HostReadOp.CtlTake | HostReadOp.CtlCall | HostReadOp.WindowMetricsRead { .. } | HostReadOp.ContactsRead | HostReadOp.SysmonRead => false
@@ -198,6 +199,7 @@ priv fn host_fill_read_op(op: HostReadOp, host: u64, a: str, b: str, mut buf: [u
         HostReadOp.ScanScripts => { let ab = std.bytes.of_str(a); switchblade_host.DesktopHost.scan_scripts(ab.view_of(), mut buf) }
         HostReadOp.ScriptRead => switchblade_host.DesktopHost.script_read(host, mut buf)
         HostReadOp.ScreenOcrRead => switchblade_host.DesktopHost.screen_ocr_read(host, mut buf)
+        HostReadOp.ScreenCaptureRead => switchblade_host.DesktopHost.screen_capture_read(host, mut buf)
         HostReadOp.AudioRead => switchblade_host.DesktopHost.audio_read(mut buf)
         HostReadOp.CameraDevices => switchblade_host.DesktopHost.camera_devices(host, mut buf)
         HostReadOp.CameraSnap => { let ab = std.bytes.of_str(a); switchblade_host.DesktopHost.camera_snap(host, ab.view_of(), mut buf) }
@@ -360,6 +362,9 @@ priv const SUMMON_KEYS_OFF: u64 = 0xFFFF
 /// Sentinel keycode for the Windows Copilot key (`Win+Shift+F23`), routed through
 /// `DesktopHost.set_summon_keys` because Windows reserves it from `RegisterHotKey` (error 1409).
 priv const SUMMON_KEY_COPILOT: u64 = 0xFFFE
+/// Sentinel keycode for double-tap modifier summon (`mods` holds one portable modifier bit),
+/// routed through `DesktopHost.set_summon_keys` on macOS and Windows (#765).
+priv const SUMMON_KEY_DOUBLE_TAP: u64 = 0xFFFD
 
 /// Registers the summon hotkey and arms summon key capture on the same chord, so keys typed before
 /// the panel takes focus reach it instead of the app the user came from.

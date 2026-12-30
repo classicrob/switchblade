@@ -235,13 +235,9 @@ priv fn clip_title_case(raw: str) -> str {
     bytes_into_str(out)
 }
 
-/// Convert ASCII letters to UPPERCASE.
+/// Convert Unicode letters to UPPERCASE.
 priv fn clip_upper(raw: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(raw.len())
-    for i: u64 in 0..raw.len() {
-        out.push_byte(std.text.ascii_upper(raw.byte(i)))
-    }
-    bytes_into_str(out)
+    std.text.upper(raw)
 }
 
 /// True when `lower` contains `term`, requiring a word-start match for terms shorter than 5 bytes.

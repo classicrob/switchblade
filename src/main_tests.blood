@@ -187,6 +187,10 @@ test "Storage keeps the same scan across a macOS access sheet and restores norma
             st.visible = true
             st.storage.request = 8
             app_apply_blur(mut st, host, false)
+            assert st.storage.awaiting_focus
+            app_hide(mut st, host)
+            assert !st.visible && st.mode is ViewMode.Storage && st.storage.request == 8 && !st.storage.awaiting_focus
+            st.visible = true
             app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 1000)
             assert st.mode is ViewMode.Root && st.storage.request == 0
         }

@@ -29,6 +29,11 @@ uint64_t switchblade_mac_import_review(uint64_t host, const uint8_t *text, uint6
     return 0u;
 }
 
+int64_t switchblade_mac_import_password(uint64_t host, uint64_t retry, uint8_t *buf, uint64_t cap) {
+    (void)host; (void)retry; (void)buf; (void)cap;
+    return 0;
+}
+
 uint64_t switchblade_mac_open_dialog_status(uint64_t host) {
     (void)host;
     return 0u;
@@ -54,8 +59,8 @@ uint64_t switchblade_mac_clipboard_watch(uint64_t host, uint64_t enabled) {
     return 0u;
 }
 
-uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len) {
-    (void)host; (void)path; (void)len;
+uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len, uint64_t refresh) {
+    (void)host; (void)path; (void)len; (void)refresh;
     return 0u;
 }
 
@@ -75,6 +80,16 @@ uint64_t switchblade_mac_file_preview_request(uint64_t host, uint64_t seq, const
 }
 
 uint64_t switchblade_mac_file_preview_read(uint64_t host, uint8_t *buf, uint64_t cap) {
+    (void)host; (void)buf; (void)cap;
+    return 0u;
+}
+
+uint64_t switchblade_mac_screen_capture(uint64_t host, uint64_t mode, const uint8_t *dir, uint64_t dir_len) {
+    (void)host; (void)mode; (void)dir; (void)dir_len;
+    return 0u;
+}
+
+uint64_t switchblade_mac_screen_capture_read(uint64_t host, uint8_t *buf, uint64_t cap) {
     (void)host; (void)buf; (void)cap;
     return 0u;
 }

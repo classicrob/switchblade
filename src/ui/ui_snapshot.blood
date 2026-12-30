@@ -19,12 +19,27 @@ priv fn root_has_secret(st: LauncherState) -> bool {
     (st.mode is ViewMode.Root) && st.rows.any(|r: DisplayRow| -> bool { (r.sensitive && !(r.kind is DisplayRowKind.Extension)) || row_transform_pastes(r) })
 }
 
+/// True for Root widget kinds whose card text carries live user content.
+@budget(max_heap_allocs: 0)
+priv fn ui_widget_redacts(kind: WidgetKind) -> bool {
+    match kind {
+        WidgetKind.Clipboard | WidgetKind.Schedule | WidgetKind.OpenCode
+        | WidgetKind.NowPlaying | WidgetKind.Timer | WidgetKind.Plugin
+        | WidgetKind.Price | WidgetKind.Weather => true
+    }
+}
+
+priv fn ui_redact_text(redact: bool, text: str) -> str {
+    if redact { REDACTED_CLIP } else { text.clone() }
+}
+
 priv fn ui_redacted_query(st: LauncherState, redact: bool) -> str {
     if !redact || st.query.len() == 0 { return st.query.clone() }
     if st.mode is ViewMode.Contacts || root_has_contact(st) {
         REDACTED_CONTACT
-    } else if st.mode is ViewMode.Clipboard || st.mode is ViewMode.Translate || st.mode is ViewMode.Snippets
+    } else if st.mode is ViewMode.Clipboard || st.mode is ViewMode.Translate || st.mode is ViewMode.Scratchpad || st.mode is ViewMode.Snippets
         || st.mode is ViewMode.Chat || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage
+        || st.mode is ViewMode.CalcHistory || st.mode is ViewMode.Timers || st.mode is ViewMode.Weather
         || (st.mode is ViewMode.Plugin && st.live.plugin.grants.sensitive)
         || root_has_clipboard(st) || root_has_snippet(st) || root_has_secret(st)
         || root_has_staged_create_event(st) || template_form_open(st) || script_output_open(st) || st.overlay.dev_inspect.open {

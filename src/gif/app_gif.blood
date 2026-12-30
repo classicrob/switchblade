@@ -16,6 +16,8 @@ pub struct GifState {
     pub loaded: bool = false
     pub root: str = ""
     pub repo_layout: bool = false
+    /// True when an existing `gifs.tsv` could not be read (cleared on a later clean reload).
+    pub index_read_failed: bool = false
     pub config: GifConfig = GifConfig {}
     /// What the current query asks to convert, if it names a video instead of a search.
     pub request: Option<GifRequest> = Option<GifRequest>.None
@@ -94,9 +96,12 @@ priv fn gif_load_library(mut g: GifState, home: str, user_home: str) needs { std
     g.root = gif_library_root(g.config, home, user_home)
     let (top, _) = gif_list_gif_names(g.root)
     let (sub, has_sub) = gif_list_gif_names("${g.root}/gifs")
-    let index_read: Option<str> = try std.sys.Fs.read_text("${g.root}/$GIF_INDEX_FILE")
-    let index = index_read ?? ""
-    g.repo_layout = has_sub || index.len() > 0
+    let index = match store_read_private_checked("${g.root}/$GIF_INDEX_FILE") {
+        ConfigRead.Text { text } => { g.index_read_failed = false; text }
+        ConfigRead.Missing => { g.index_read_failed = false; "" }
+        ConfigRead.Failed => { g.index_read_failed = true; "" }
+    }
+    g.repo_layout = has_sub || index.len() > 0 || g.index_read_failed
     let items = gif_library_merge(g.root, top, sub, gif_index_parse(index))
     for i in 0..items.len() {
         let (w, h) = gif_file_dims(items[i].path)
@@ -118,7 +123,17 @@ pub enum GifImportHow {
 /// repo-style library, and return its path, or why it failed.
 pub struct GifImportSpec { pub base: str, pub src: str, pub tags: str, pub source: str }
 
-priv fn gif_import_file(root: str, repo_layout: bool, spec: GifImportSpec, how: GifImportHow) -> (str, str) needs { std.sys.Fs } {
+priv fn gif_import_file(root: str, repo_layout: bool, spec: GifImportSpec, how: GifImportHow) -> (str, str) needs { Store, std.sys.Fs } {
+    let index_path = "$root/$GIF_INDEX_FILE"
+    let prev = if repo_layout {
+        match store_read_private_checked(index_path) {
+            ConfigRead.Text { text } => text
+            ConfigRead.Missing => ""
+            ConfigRead.Failed => return ("", "Couldn’t read $GIF_INDEX_FILE")
+        }
+    } else {
+        ""
+    }
     let dir = if repo_layout { "$root/gifs" } else { root.clone() }
     if !(try std.sys.Fs.make_dir_all(dir)).is_ok() { return ("", "Couldn’t create $dir") }
     let (names, _) = gif_list_gif_names(dir)
@@ -133,12 +148,9 @@ priv fn gif_import_file(root: str, repo_layout: bool, spec: GifImportSpec, how: 
         if !(try std.sys.Fs.write(dest, bytes)).is_ok() { return ("", "Couldn’t write $dest") }
     }
     if repo_layout {
-        let index_path = "$root/$GIF_INDEX_FILE"
-        let prev_read: Option<str> = try std.sys.Fs.read_text(index_path)
-        let prev = prev_read ?? ""
         let head = if prev.len() == 0 { "$GIF_INDEX_HEADER\n" } else if prev.ends_with("\n") { prev } else { "$prev\n" }
         // Index entry is best-effort metadata; the GIF file is already written at dest.
-        let _ = (try std.sys.Fs.write(index_path, std.bytes.of_str("$head${gif_index_line(rel, spec.tags, spec.source)}"))).ok()
+        let _ = host_write_private_path(index_path, "$head${gif_index_line(rel, spec.tags, spec.source)}")
     }
     (dest, "")
 }
@@ -173,12 +185,26 @@ priv fn gif_request_for(query: str, user_home: str) -> Option<GifRequest> needs 
 /// Fresh private scratch space for one conversion, with the caption written out for drawtext.
 /// Returns the work folder, the caption file (empty without a caption) and the font to use.
 priv fn gif_prepare_work(home: str, platform: Platform, req: GifRequest, stamp: u64) -> (str, str, str) needs { std.sys.Fs } {
-    let work = "${host_cache_dir(home, "gif-work")}/job-$stamp"
+    let root = host_cache_dir(home, "gif-work")
+    if !gif_cache_ensure_dir(root) { return ("", "", "") }
+    let work = "$root/job-$stamp"
     let _ = (try std.sys.Fs.remove_tree(work)).ok()
-    if !(try std.sys.Fs.make_dir_all(work)).is_ok() { return ("", "", "") }
+    if !(try std.sys.Fs.create_dir_mode(work, GIF_CACHE_DIR_MODE)).is_ok() { return ("", "", "") }
     if req.caption.len() == 0 { return (work, "", "") }
     let cap = "$work/caption.txt"
-    if !(try std.sys.Fs.write(cap, std.bytes.of_str(req.caption))).is_ok() { return (work, "", "") }
+    let bytes = std.bytes.of_str(req.caption)
+    let wrote = try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(cap), std.sys.OpenHow.CreateNew, GIF_CACHE_FILE_MODE)?
+        let wr = try { std.sys.Fs.write_all(fd, bytes.view_of())?; true } catch { std.sys.IoError { .. } => false }
+        let cl = (try std.sys.Fs.close(move fd)).is_ok()
+        wr && cl
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote {
+        let _ = (try std.sys.Fs.remove(cap)).ok()
+        return (work, "", "")
+    }
     let font = for f in gif_caption_fonts(platform) { if gif_file_size(f) > 0 { break f.clone() } } else { "" }
     (work, cap, font)
 }
@@ -223,6 +249,7 @@ priv fn app_gif_on_enter(mut st: LauncherState) {
         st.live.gif.loaded = true
     }
     if st.live.gif.job.stage is GifStage.Failed | GifStage.Done { st.live.gif.job = GifJob {} }
+    gif_online_clear_error(mut st.live.gif.online)
 }
 
 /// Demo/headless proofs: `gif-empty` and `gif-long` libraries, and a conversion caught
@@ -618,7 +645,7 @@ priv fn gif_cli_request(words: Vec<str>, user_home: str) -> Option<GifRequest> n
 }
 
 /// `switchblade gif …`: convert and import without the panel, for scripts and smoke tests.
-priv fn cli_try_gif_subcommand(args: Vec<str>, home: str) -> Option<u8> needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+priv fn cli_try_gif_subcommand(args: Vec<str>, home: str) -> Option<u8> needs { Store, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     if args.len() == 0 || args[0] != "gif" { return .None }
     let words: Vec<str> = []
     let max_kb: u64 = 0

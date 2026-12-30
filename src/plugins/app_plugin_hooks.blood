@@ -48,7 +48,7 @@ priv fn plugin_hook_config() -> plugin.host.Config {
 /// Build a `TurnInput` for a lifecycle hook without ever reading the user's clipboard.
 priv fn plugin_hook_make_turn(now_ns: u64) -> plugin.host.TurnInput needs { std.sys.Clock } {
     plugin.host.TurnInput {
-        now_ms: now_epoch_s() * 1000,
+        now_ms: now_epoch_ms(),
         mono_ms: now_ns / 1_000_000,
         clipboard_text: "",
         clipboard_html: "",
@@ -152,7 +152,7 @@ priv fn plugin_hook_spawn(
 priv fn plugin_hook_drain_outcome(
     mut st: LauncherState,
     host: HostHandle,
-    ctx: PluginRootEffectCtx,
+    ctx: PluginRootEffectContext,
     mut inst: plugin.host.PluginInstance,
     mut req_map: Vec<(u64, u64)>,
     outcome: plugin.host.TurnOutcome,
@@ -258,7 +258,7 @@ priv fn app_plugin_hooks_on_show(mut st: LauncherState, host: HostHandle, now_ns
         let .Some((inst, init_out)) = plugin_hook_spawn(mut st, pack, now_ns) else { continue }
         let instance_id = plugin_alloc_instance_id(mut st.live.plugin_root)
         let grants = plugin_hook_grants(pack.wasm_grants)
-        let ctx = PluginRootEffectCtx {
+        let ctx = PluginRootEffectContext {
             slug: pack.slug.clone(),
             title: pack.title.clone(),
             instance_id,
@@ -311,7 +311,7 @@ priv fn app_plugin_hooks_on_show(mut st: LauncherState, host: HostHandle, now_ns
 priv fn plugin_hook_run_hide_only(mut st: LauncherState, host: HostHandle, pack: ExtPackSummary, mode: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let .Some((inst, init_out)) = plugin_hook_spawn(mut st, pack, now_ns) else { return () }
     let instance_id = plugin_alloc_instance_id(mut st.live.plugin_root)
-    let ctx = PluginRootEffectCtx {
+    let ctx = PluginRootEffectContext {
         slug: pack.slug.clone(),
         title: pack.title.clone(),
         instance_id,
@@ -357,7 +357,7 @@ priv fn app_plugin_hooks_on_hide(mut st: LauncherState, host: HostHandle, now_ns
             if !budget_hit && dispatched < PLUGIN_HOOK_MAX_PLUGINS {
                 let taken = std.mem.replace(mut entry.inst, Option<plugin.host.PluginInstance>.None)
                 if taken is .Some(inst) {
-                    let ctx = PluginRootEffectCtx {
+                    let ctx = PluginRootEffectContext {
                         slug: entry.slug.clone(),
                         title: entry.pack_title.clone(),
                         instance_id: entry.instance_id,
@@ -407,7 +407,12 @@ priv fn app_plugin_hooks_prune(mut st: LauncherState, host: HostHandle) needs { 
         let still_valid = false
         if !entry.trapped && OverrideStore.ext_allows(st.overrides, ext_pack_key(entry.slug)) {
             for p in st.catalog.exts.packs {
-                if p.slug == entry.slug && p.wasm_path == entry.wasm_path && p.hooks.any() {
+                if p.slug == entry.slug
+                    && p.wasm_path == entry.wasm_path
+                    && p.version == entry.version
+                    && plugin_hook_grants(p.wasm_grants) == entry.grants
+                    && p.hooks.any()
+                {
                     entry.hooks = p.hooks
                     still_valid = true
                     break ()
@@ -452,7 +457,7 @@ priv fn app_plugin_hook_send_event(
         st.live.plugin_root.hook_plugins[idx].req_map = move req_map
         return ()
     }
-    let ctx = PluginRootEffectCtx { slug: slug.clone(), title, instance_id, grants }
+    let ctx = PluginRootEffectContext { slug: slug.clone(), title, instance_id, grants }
     let turn = plugin_hook_make_turn(now_ns)
     let want_yield = false
     let ok = match inst.send_event(event, turn) {
@@ -523,7 +528,7 @@ priv fn app_plugin_hooks_on_http(
 priv fn app_plugin_hooks_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if !st.visible || st.live.plugin_root.hook_plugins.is_empty() { return () }
     let mono_ms = now_ns / 1_000_000
-    let now_ms: i64 = now_epoch_s() * 1000
+    let now_ms: i64 = now_epoch_ms()
     let count = st.live.plugin_root.hook_plugins.len()
     for i: u64 in 0..count {
         if !st.visible || i >= st.live.plugin_root.hook_plugins.len() { return () }

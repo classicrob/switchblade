@@ -49,7 +49,8 @@ priv fn root_copy_name_value(st: LauncherState, row_idx: u64) -> str {
 }
 
 priv fn app_record_and_hide(mut st: LauncherState, host: HostHandle, uri: str, reset_root: bool) needs { AppServices, std.sys.Clock } {
-    UsageStore.record_launch(mut st.catalog.usage, uri, st.query, now_epoch_s())
+    let learn_q = if st.input.active_arg is .Some { "" } else { st.query.clone() }
+    UsageStore.record_launch(mut st.catalog.usage, uri, learn_q, now_epoch_s())
     if reset_root { st.panel.reset_to_root_on_show = true }
     app_hide(mut st, host)
     save_usage_store(st.home, st.catalog.usage)
@@ -82,14 +83,22 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                     app_record_and_hide(mut st, host, ruri, true)
                 }
             }
-            DisplayRowKind.Timer => if timer_parse_query(st.query) is .Some(spec) {
-                app_start_timer_spec(mut st, host, spec, now_epoch_s(), now_ns)
-                host_haptic(host, HapticKind.Alignment)
-                app_set_query_plain(mut st, "")
-                app_sync_query_metrics(mut st, host)
-                app_refresh_results(mut st, mut vs, host)
-            } else {
-                app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
+            DisplayRowKind.Timer => {
+                let now_s = now_epoch_s()
+                if timer_parse_entry_query(st.query, now_s, st.rt.tz_offset_s) is .Some(entry) {
+                    let is_sw = entry.kind == TimerKind.Stopwatch
+                    app_start_timer_entry(mut st, host, entry, now_s, now_ns)
+                    host_haptic(host, HapticKind.Alignment)
+                    if is_sw {
+                        app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
+                    } else {
+                        app_set_query_plain(mut st, "")
+                        app_sync_query_metrics(mut st, host)
+                        app_refresh_results(mut st, mut vs, host)
+                    }
+                } else {
+                    app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
+                }
             }
             DisplayRowKind.BrowserTab => {
                 let tq = tabs_parse_root_trigger(st.query) ?? ""
@@ -124,6 +133,8 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             } else {
                 app_stage_create_event(mut st, mut vs, host, now_ns)
             }
+            DisplayRowKind.SshHost => app_open_ssh_host(mut st, host, row_idx, now_ns)
+            DisplayRowKind.RecentProject => app_open_recent_project(mut st, host, row_idx, now_ns)
             DisplayRowKind.Contact => app_enter_contact_from_root(mut st, mut vs, host, st.rows[row_idx].contact_idx.to_u64())
             DisplayRowKind.PluginInline => {
                 let uri = st.rows[row_idx].plugin_uri.clone()
@@ -188,10 +199,12 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             }
         }
         RowActionKind.AnalyzeStorage => if rkind is DisplayRowKind.Entry {
-            st.storage.page = StoragePage { path: st.rows[row_idx].copy_text.clone(), title: st.rows[row_idx].title.clone() }
+            let path = st.rows[row_idx].copy_text.clone()
+            let title = st.rows[row_idx].title.clone()
+            app_storage_stage_target(mut st, host, path, title)
             app_enter_mode(mut st, mut vs, host, ViewMode.Storage)
         }
-        RowActionKind.RevealInFinder => if rkind is DisplayRowKind.App || rkind is DisplayRowKind.Entry || rkind is DisplayRowKind.Script || (rkind is DisplayRowKind.Command && st.rows[row_idx].uri_key == DIRECT_PATH_URI_KEY) {
+        RowActionKind.RevealInFinder => if rkind is DisplayRowKind.App || rkind is DisplayRowKind.Entry || rkind is DisplayRowKind.RecentProject || rkind is DisplayRowKind.Script || (rkind is DisplayRowKind.Command && st.rows[row_idx].uri_key == DIRECT_PATH_URI_KEY) {
             let path = st.rows[row_idx].copy_text.clone()
             let rtitle = st.rows[row_idx].title.clone()
             if st.platform.is_windows() && is_win_apps_folder_path(path) {
@@ -203,7 +216,9 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 app_hide(mut st, host)
             }
         }
-        RowActionKind.OpenInTerminal => if rkind is DisplayRowKind.Entry && st.rows[row_idx].entry_id.raw.to_u64() < st.idx.entries.len() {
+        RowActionKind.OpenInTerminal => if rkind is DisplayRowKind.RecentProject {
+            app_open_project_in_terminal(mut st, host, row_idx, now_ns)
+        } else if rkind is DisplayRowKind.Entry && st.rows[row_idx].entry_id.raw.to_u64() < st.idx.entries.len() {
             let path = SearchIndex.entry(st.idx, st.rows[row_idx].entry_id).path.clone()
             if open_in_terminal(path) {
                 app_hide(mut st, host)
@@ -642,6 +657,7 @@ priv fn app_build_root_query_ctx(
         now_s,
         tz_offset_s,
         dt_target_tz_offset_s: dt_query_target_offset_s(query, now_s, tz_offset_s),
+        cal_end_dst_shift_min: if platform is Platform.MacOS { calendar_query_end_dst_shift_min(query, now_s, tz_offset_s) } else { 0 },
         locale: st.rt.locale,
         platform,
         limit,
@@ -680,6 +696,14 @@ priv fn app_exec_ctl_root_row(
         if cmd_requires_confirm(cmd_act) && !app_is_confirm_armed(st, cmd_act, now_ns) {
             app_show_confirm_command(mut st, mut vs, host, cmd_act, row.uri_key.clone(), row.title.clone(), now_ns)
             app_run_system_action(mut st, mut vs, host, cmd_act, now_ns)
+            LauncherViewState.settle_motion(mut vs)
+            return ()
+        }
+    } else if row.kind is DisplayRowKind.Script && row.script_id.raw.to_u64() < st.catalog.scripts.items.len() {
+        let sc = script_at(st.catalog.scripts, row.script_id)
+        if sc.needs_confirmation && !sc.takes_arg && !app_is_script_confirm_armed(st, sc.path, now_ns) {
+            app_show_confirm_script(mut st, mut vs, host, sc.uri_key, sc.title, now_ns)
+            app_run_script_cmd(mut st, mut vs, host, sc.id, now_ns)
             LauncherViewState.settle_motion(mut vs)
             return ()
         }

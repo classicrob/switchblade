@@ -85,8 +85,7 @@ priv fn conv_expr_eval(expr: str) -> Option<f64> {
 /// Parse one `<num> <unit>` (or `<sym><num>` / shorthand money) quantity at `at`.
 /// When `time_ctx` is true, bare `m` maps to minutes; when `css_ctx` is true, `pt` maps to CSS points.
 priv fn conv_expr_parse_qty(raw: str, lower: str, at: u64, rates: RateTable, time_ctx: bool, css_ctx: bool) -> Option<ConvExprQty> {
-    if conv_currency_symbol_at(lower, at) is .Some((code, sym_end)) {
-        let num = conv_parse_money_number(lower, skip_spaces(lower, sym_end), false) ?? return .None
+    if conv_parse_prefix_money(lower, at) is .Some((code, num)) {
         let unit = conv_match_with(code, rates) ?? return .None
         return .Some(ConvExprQty { value: num.value, unit, src_name: code, end: num.end, need_explicit: false, bare_m_as_min: false })
     }
@@ -131,7 +130,7 @@ priv fn conv_expr_parse_combined(raw_lhs: str, lhs: str, rates: RateTable, dst_t
     let months_acc = if first.unit.label == "yr" { first.value * 12.0 } else { first.value }
     let base_acc = first.value * first.unit.scale
     let prev_scale = first.unit.scale
-    let first_neg = first.value < 0.0
+    let prev_neg = first.value < 0.0 || (lhs.len() > 0 && lhs.byte(0) == '-')
     let need_explicit = first.need_explicit
     let count: u64 = 1
     let pos = skip_spaces(lhs, first.end)
@@ -147,7 +146,7 @@ priv fn conv_expr_parse_combined(raw_lhs: str, lhs: str, rates: RateTable, dst_t
         if is_money && q.unit.label != first.unit.label { return .None }
         if !has_op && q.unit.scale >= prev_scale { return .None }
         if time_ctx && !q.bare_m_as_min { has_clear_time = true }
-        let neg_term = if has_op { sub } else { first_neg }
+        let neg_term = if has_op { sub } else { prev_neg }
         let term_base = q.value * q.unit.scale
         base_acc = if neg_term { base_acc - term_base } else { base_acc + term_base }
         if all_yr_mo {
@@ -158,6 +157,7 @@ priv fn conv_expr_parse_combined(raw_lhs: str, lhs: str, rates: RateTable, dst_t
                 all_yr_mo = false
             }
         }
+        if has_op { prev_neg = if q.value < 0.0 { !sub } else { sub } }
         prev_scale = q.unit.scale
         need_explicit = need_explicit || q.need_explicit
         count = count + 1

@@ -249,7 +249,7 @@ priv fn build_plugin_inline_actions(mut pr: PluginRootState, uri_key: str, item_
             "arrow.right"
         }
         let title = if a.title.len() > 0 { a.title.clone() } else { a.id.clone() }
-        out.push(act_make(RowActionKind.PluginAction { index: idx }, title, sym, a.shortcut))
+        out.push(act_make(RowActionKind.PluginAction { index: idx }, title, sym, plugin_format_shortcut(a.shortcut)))
     }
     out
 }

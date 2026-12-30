@@ -151,6 +151,7 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
     }
     if !st.headless {
         if st.mode is ViewMode.Translate { app_tr_ime_cursor(mut st, host) }
+        else if st.mode is ViewMode.Scratchpad { app_scratchpad_ime_cursor(mut st, host) }
         else { app_ime_cursor(st, host) }
     }
     host_weather_sync(host, mut st, t_ns)
@@ -218,7 +219,7 @@ priv fn app_hit_mode_row(st: LauncherState, px: f32, py: f32) -> Option<u64> {
         ViewMode.Contacts => hit_test_contact_row(px, py, st.scroll_y, st.live.contacts.filtered.len())
         ViewMode.Uninstall => uninstall_hit(st.live.uninstall, px, py, st.scroll_y)
         ViewMode.Plugin => hit_test_plugin_row(st.live.plugin, st.scroll_y, px, py)
-        ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Camera | ViewMode.Weather | ViewMode.Chat | ViewMode.Dictionary | ViewMode.Translate | ViewMode.Onboarding => .None
+        ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Camera | ViewMode.Weather | ViewMode.Chat | ViewMode.Dictionary | ViewMode.Translate | ViewMode.Scratchpad | ViewMode.Onboarding => .None
     }
 }
 
@@ -247,6 +248,7 @@ priv fn app_begin_event_batch(mut st: LauncherState) {
 
 priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, latest_t: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let was_translate = st.mode is ViewMode.Translate
+    let was_scratchpad = st.mode is ViewMode.Scratchpad
     let was_onboarding = st.mode is ViewMode.Onboarding
     let was_actions = st.overlay.actions.open
     let was_card_none = st.overlay.card is PanelCard.None
@@ -349,6 +351,11 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                     vs.ptr_y = py
                     vs.ptr_in = inside
                     tr_place_pointer(mut st, px, py, true)
+                } else if st.mode is ViewMode.Scratchpad && st.live.scratchpad.dragging {
+                    vs.ptr_x = px
+                    vs.ptr_y = py
+                    vs.ptr_in = inside
+                    sp_place_pointer(mut st, px, py, true)
                 } else if app_pin_drag_move(mut st, mut vs, host, py, latest_t) {
                     vs.ptr_in = false
                 } else if !inside {
@@ -485,6 +492,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             if !app_scrollbar_drag_up(mut st, mut vs, px, py, latest_t) && !app_text_drag_end(mut vs) {
                 if st.mode is ViewMode.Weather { weather_scene_move(mut st, px, py, true) }
                 st.live.translator.dragging = false
+                st.live.scratchpad.dragging = false
                 app_pin_drag_up(mut st, mut vs, host, px, py, latest_t)
                 if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
                     app_audio_scrub(mut st, mut vs, host, px, py, true, latest_t)
@@ -499,6 +507,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         st.scenery.drag = .None
         vs.pop_scroll_acc = 0.0
         st.live.translator.dragging = false
+        st.live.scratchpad.dragging = false
         LauncherViewState.clear_pointer(mut vs)
     } else {
         if vs.sb_drag is .Some && !app_scrollbar_drag_valid(st, vs) {
@@ -510,6 +519,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     }
     // Some system commands switch directly to Root without going through app_enter_mode.
     if was_translate && !(st.mode is ViewMode.Translate) { app_tr_leave(mut st, host) }
+    if was_scratchpad && !(st.mode is ViewMode.Scratchpad) { app_scratchpad_leave(mut st, host) }
     if !app_query_ime_target(st) { app_discard_query_preedit(mut st, host) }
     if was_onboarding != (st.mode is ViewMode.Onboarding) { app_sync_window_level(st, host) }
     app_resume_hotkeys_after_recorder(mut st, host)
@@ -602,6 +612,7 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     app_quit_tick(mut st, mut vs, host, latest_t)
     app_speedtest_tick(mut st, latest_t)
     app_plugin_tick(mut st, host, latest_t)
+    app_plugin_images_tick(mut st, host, latest_t)
     weather_suggest_tick(mut st, host, latest_t)
     weather_tick(mut st, latest_t)
     app_sysmon_tick(mut st, host, latest_t)
@@ -630,8 +641,10 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
 /// Release application resources; a schema reset retains the native panel and control socket.
 pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewState, close_host: bool) needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc } {
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
+    if st.mode is ViewMode.Scratchpad || st.live.scratchpad.dirty { app_scratchpad_leave(mut st, host) }
     app_plugin_hooks_close_all(mut st, host)
     app_gif_leave(mut st, host)
+    if !st.storage.cleanup.moving { app_storage_stop(mut st, host) }
     app_dev_session_flush(mut st, vs, host)
     app_watch_stop(mut st, host)
     if close_host && st.rt.ctl_started { host_ctl_stop(host) }

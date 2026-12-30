@@ -12,6 +12,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -116,4 +117,12 @@ static inline bool tray_link_pop(TrayLinkQueue *q, wchar_t *out, size_t cap) {
 static inline void tray_link_clear(TrayLinkQueue *q) {
     if (!q) return;
     tray_wipe(q, sizeof(*q));
+}
+
+// True when a command toast (switchblade_mac_ai_toast) may post through the tray
+// balloon helper. Show Tray Icon being off must not suppress toasts because
+// tray_balloon registers a temporary NIS_HIDDEN icon when needed (#1040); only
+// an unbound, mismatched, or shut-down host is rejected.
+static inline bool tray_toast_allowed(uint64_t tray_host, uint64_t host) {
+    return host != 0u && tray_host == host;
 }

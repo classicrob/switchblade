@@ -372,11 +372,27 @@ static void test_cross_dpi_move_and_reapply(void) {
                                      WM_CROSS_DPI_TOLERANCE_PX, NULL) == 1);
 }
 
+static void test_resolve_app_frame_pid(void) {
+    // Non-minimized frame: keep only a distinct hosted CoreWindow PID; drop empty ghosts.
+    assert(wm_resolve_app_frame_pid(100u, 500u, 0) == 500u);
+    assert(wm_resolve_app_frame_pid(100u, 0u, 0) == 0u);
+    assert(wm_resolve_app_frame_pid(100u, 100u, 0) == 0u);
+    assert(wm_resolve_app_frame_pid(0u, 0u, 0) == 0u);
+
+    // Minimized frame (#1045): prefer a distinct CoreWindow PID, otherwise fall back to frame_pid
+    // because Windows detaches the CoreWindow child while a Store app is minimized.
+    assert(wm_resolve_app_frame_pid(100u, 500u, 1) == 500u);
+    assert(wm_resolve_app_frame_pid(100u, 0u, 1) == 100u);
+    assert(wm_resolve_app_frame_pid(100u, 100u, 1) == 100u);
+    assert(wm_resolve_app_frame_pid(0u, 0u, 1) == 0u);
+}
+
 int main(void) {
     test_right_and_bottom_overflow();
     test_negative_origin_and_oversized();
     test_oversized_cross_monitor_anchor();
     test_action_target_resolution();
+    test_resolve_app_frame_pid();
     test_clip_maximized_frame();
     test_menu_items_uia_depth();
     test_ocr_empty_hstring();

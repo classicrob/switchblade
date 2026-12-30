@@ -26,14 +26,19 @@ pub enum SummonHotkey {
     OptSpace,
     CtrlSpace,
     Copilot,
+    DoubleTap { mods: u32 },
     Custom { mac_keycode: u32, mods: u32, key_ascii: u32 = 0 },
 }
 
 /// Windows and Linux have no Spotlight, so their normal default is Alt+Space; an explicit
-/// preference still wins (except Windows-only `Copilot` on other platforms). macOS keeps `Auto`.
+/// preference still wins when supported on `platform`. macOS keeps `Auto`.
 @budget(max_heap_allocs: 0)
 priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHotkey {
-    let p = if !platform.is_windows() && pref is SummonHotkey.Copilot { SummonHotkey.Auto } else { pref }
+    let p = match pref {
+        SummonHotkey.Copilot => if platform.is_windows() { pref } else { SummonHotkey.Auto }
+        SummonHotkey.DoubleTap { mods } => if summon_double_tap_supported(platform, mods) { pref } else { SummonHotkey.Auto }
+        _ => pref
+    }
     if !platform.is_macos() && p is SummonHotkey.Auto { SummonHotkey.OptSpace } else { p }
 }
 
@@ -42,7 +47,7 @@ priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHot
 @budget(max_heap_allocs: 0)
 priv fn resolve_summon_hotkey(pref: SummonHotkey, spotlight_active: bool) -> bool {
     match pref {
-        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Copilot | SummonHotkey.Custom { .. } => false
+        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Copilot | SummonHotkey.DoubleTap { .. } | SummonHotkey.Custom { .. } => false
         SummonHotkey.Auto | SummonHotkey.CmdSpace => !spotlight_active
     }
 }
@@ -203,6 +208,8 @@ pub struct OverrideStore {
     /// Settings › Search › Fallback Commands, in order (`FB` rows once changed from the default).
     pub fallbacks: Vec<str> = []
     pub fallbacks_set: bool = false
+    /// True when an existing `overrides.tsv` could not be read (blocks saves until reloaded).
+    pub read_failed: bool = false
 }
 
 pub fn OverrideStore.new_unseeded() -> OverrideStore {

@@ -53,7 +53,7 @@ priv fn ctl_mode_name(m: ViewMode) -> str {
         ViewMode.Dictionary => "dictionary", ViewMode.Timers => "timers", ViewMode.Tabs => "tabs", ViewMode.Storage => "storage", ViewMode.Windows => "windows", ViewMode.MenuItems => "menu_items",
         ViewMode.Bluetooth => "bluetooth",
         ViewMode.CalcHistory => "calc-history",
-        ViewMode.Schedule => "schedule", ViewMode.Chat => "chat", ViewMode.Widgets => "widgets", ViewMode.Contacts => "contacts", ViewMode.SystemMonitor => "monitor", ViewMode.Translate => "translate",
+        ViewMode.Schedule => "schedule", ViewMode.Chat => "chat", ViewMode.Widgets => "widgets", ViewMode.Contacts => "contacts", ViewMode.SystemMonitor => "monitor", ViewMode.Translate => "translate", ViewMode.Scratchpad => "scratchpad",
         ViewMode.Audio => "audio", ViewMode.Snippets => "snippets", ViewMode.Quicklinks => "quicklinks",
         ViewMode.Settings => "settings", ViewMode.AppIcon => "studio3d", ViewMode.Onboarding => "onboarding",
         ViewMode.Plugin => "plugin",
@@ -73,6 +73,7 @@ pub fn ViewMode.parse(raw: str) -> Option<ViewMode> {
         "windows" | "window" | "win" | "switcher" => .Some(ViewMode.Windows),"menu_items" | "menu-items" | "menuitems" | "menus" | "menu" => .Some(ViewMode.MenuItems),
         "calc-history" | "calc_history" | "calchistory" => .Some(ViewMode.CalcHistory),
         "schedule" | "calendar" | "cal" => .Some(ViewMode.Schedule), "contacts" | "contact" | "people" | "addressbook" => .Some(ViewMode.Contacts), "monitor" | "system-monitor" | "system_monitor" | "sysmon" => .Some(ViewMode.SystemMonitor), "translate" | "translator" | "translation" => .Some(ViewMode.Translate), "chat" | "opencode" | "ask" => .Some(ViewMode.Chat),
+        "scratchpad" | "note" | "notes" | "quick-note" | "quick_note" => .Some(ViewMode.Scratchpad),
         "storage" | "disk" => .Some(ViewMode.Storage),
         "widgets" | "widget" => .Some(ViewMode.Widgets), "audio" | "sound" | "volume" => .Some(ViewMode.Audio),
         "bluetooth" | "bt" => .Some(ViewMode.Bluetooth),
@@ -154,6 +155,7 @@ priv fn ctl_row_kind_name(k: DisplayRowKind) -> str {
         DisplayRowKind.Convert => "convert", DisplayRowKind.Stock => "stock",
         DisplayRowKind.DateTime => "datetime", DisplayRowKind.Dictionary => "dictionary",
         DisplayRowKind.Timer => "timer", DisplayRowKind.BrowserTab => "tab", DisplayRowKind.Bookmark => "bookmark",
+        DisplayRowKind.SshHost => "ssh_host", DisplayRowKind.RecentProject => "recent_project",
         DisplayRowKind.Color => "color", DisplayRowKind.Process => "process",
         DisplayRowKind.Emoji => "emoji", DisplayRowKind.Clipboard => "clipboard",
         DisplayRowKind.Transform => "transform", DisplayRowKind.OpenCodeSession => "opencode_session", DisplayRowKind.Contact => "contact",
@@ -375,6 +377,8 @@ priv fn ctl_live_root_rows(st: LauncherState, q: str, limit: u64, for_run: bool)
         inject_root_clipboard_hits(mut rows, st.clipboard, st.overrides.clip_in_search, q, now_s, limit)
         inject_root_contact_hits(mut rows, st.live.contacts, st.overrides.contacts_opened, st.platform, q, limit)
         inject_root_bookmark_hits(mut rows, st.live.bookmarks, st.catalog.usage, q, now_s, limit)
+        inject_root_ssh_hits(mut rows, st.live.ssh_hosts, st.catalog.usage, q, now_s, limit)
+        inject_root_project_hits(mut rows, st.live.projects, st.catalog.usage, q, now_s, limit)
     }
     rows
 }
@@ -425,7 +429,7 @@ priv fn ctl_dispatch_live(
         ControlOp.Screenshot => {
             let path = json_trimmed(req, "path")
             if path.len() == 0 { return ctl_err_json("path is required") }
-            let private_mode = st.mode is ViewMode.Clipboard || st.mode is ViewMode.Contacts || st.mode is ViewMode.Translate || st.mode is ViewMode.Snippets || st.mode is ViewMode.Chat || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage
+            let private_mode = st.mode is ViewMode.Clipboard || st.mode is ViewMode.Contacts || st.mode is ViewMode.Translate || st.mode is ViewMode.Scratchpad || st.mode is ViewMode.Snippets || st.mode is ViewMode.Chat || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage
             if st.redacts_private() && (private_mode || root_has_contact(st) || root_has_clipboard(st) || root_has_snippet(st) || root_has_secret(st) || st.overlay.paste_deck.open || template_form_open(st) || script_output_open(st) || root_has_staged_create_event(st) || st.overlay.dev_inspect.open) {
                 return ctl_err_json("privacy_gate: pass --allow-private or use --demo")
             }
@@ -622,6 +626,7 @@ priv fn ctl_offline_search_rows(home: str, req: std.json.Value, platform: Platfo
         now_s,
         tz_offset_s,
         dt_target_tz_offset_s: dt_query_target_offset_s(q, now_s, tz_offset_s),
+        cal_end_dst_shift_min: if platform is Platform.MacOS { calendar_query_end_dst_shift_min(q, now_s, tz_offset_s) } else { 0 },
         locale,
         platform,
         limit: ctl_search_limit(req),

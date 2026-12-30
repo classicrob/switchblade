@@ -91,6 +91,7 @@ priv fn system_action_view(act: SystemAction) -> Option<ViewMode> {
         SystemAction.OpenContacts => Option<ViewMode>.Some(ViewMode.Contacts)
         SystemAction.OpenSystemMonitor => Option<ViewMode>.Some(ViewMode.SystemMonitor)
         SystemAction.OpenTranslator => Option<ViewMode>.Some(ViewMode.Translate)
+        SystemAction.OpenScratchpad => Option<ViewMode>.Some(ViewMode.Scratchpad)
         SystemAction.OpenGif => Option<ViewMode>.Some(ViewMode.Gif)
         SystemAction.OpenWidgets => Option<ViewMode>.Some(ViewMode.Widgets)
         SystemAction.OpenChat => Option<ViewMode>.Some(ViewMode.Chat)
@@ -291,7 +292,7 @@ priv fn app_recorder_close(mut st: LauncherState, host: HostHandle) needs { Inpu
 /// Save shortcut and alias changes with the private atomic writer so even
 /// a failed write leaves the restart state intact.
 priv fn app_save_bindings(st: LauncherState) -> bool needs { Store, std.sys.Fs } {
-    !st.is_live() || (st.home.len() > 0 && !(host_read_config(st.home, "overrides.tsv") is ConfigRead.Failed) &&
+    !st.is_live() || (!st.overrides.read_failed && st.home.len() > 0 && !(host_read_config(st.home, "overrides.tsv") is ConfigRead.Failed) &&
         host_write_private_config(st.home, "overrides.tsv", OverrideStore.encode_tsv(st.overrides)))
 }
 

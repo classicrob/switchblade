@@ -182,6 +182,27 @@ static inline const char *sb_xml_block(const char *from, const char *end, const 
     return body;
 }
 
+static inline size_t sb_utf8_encode(uint32_t cp, char u[4]) {
+    if (cp == 0u || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) return 0u;
+    if (cp < 0x80u) { u[0] = (char)cp; return 1u; }
+    if (cp < 0x800u) {
+        u[0] = (char)(0xC0u | (cp >> 6));
+        u[1] = (char)(0x80u | (cp & 0x3Fu));
+        return 2u;
+    }
+    if (cp < 0x10000u) {
+        u[0] = (char)(0xE0u | (cp >> 12));
+        u[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        u[2] = (char)(0x80u | (cp & 0x3Fu));
+        return 3u;
+    }
+    u[0] = (char)(0xF0u | (cp >> 18));
+    u[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+    u[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+    u[3] = (char)(0x80u | (cp & 0x3Fu));
+    return 4u;
+}
+
 static inline size_t sb_entity_decode(const char *ent, size_t n, char u[4]) {
     if (n == 0u) return 0u;
     if (ent[0] == '#') {
@@ -199,12 +220,7 @@ static inline size_t sb_entity_decode(const char *ent, size_t n, char u[4]) {
                 cp = cp * 10u + (unsigned)(c - '0');
             }
         }
-        if (cp == 0u || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) return 0u;
-        if (cp < 0x80u) { u[0] = (char)cp; return 1u; }
-        if (cp < 0x800u) { u[0] = (char)(0xC0u | (cp >> 6)); u[1] = (char)(0x80u | (cp & 0x3Fu)); return 2u; }
-        if (cp < 0x10000u) { u[0] = (char)(0xE0u | (cp >> 12)); u[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu)); u[2] = (char)(0x80u | (cp & 0x3Fu)); return 3u; }
-        u[0] = (char)(0xF0u | (cp >> 18)); u[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu)); u[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu)); u[3] = (char)(0x80u | (cp & 0x3Fu));
-        return 4u;
+        return sb_utf8_encode((uint32_t)cp, u);
     }
     if (n == 3u && memcmp(ent, "amp", 3u) == 0) { u[0] = '&'; return 1u; }
     if (n == 2u && memcmp(ent, "lt", 2u) == 0) { u[0] = '<'; return 1u; }
@@ -430,11 +446,18 @@ static inline void sb_add_field(SbField *fields, int *count, const char *label, 
     (*count)++;
 }
 
-static inline void sb_add_address(SbCard *c, const char *label, const char *street, const char *city,
-                                  const char *state, const char *postal, const char *country) {
+static inline void sb_add_address(SbCard *c, const char *label, const char *po_box, const char *extended,
+                                  const char *street, const char *city, const char *state,
+                                  const char *postal, const char *country) {
     SbOut addr;
     sb_out_init(&addr);
-    if (street && street[0]) sb_out_cstr(&addr, street);
+    const char *lines[3] = { street, extended, po_box };
+    for (size_t i = 0u; i < 3u; i++) {
+        if (lines[i] && lines[i][0]) {
+            if (addr.n > 0u) sb_out_byte(&addr, '\n');
+            sb_out_cstr(&addr, lines[i]);
+        }
+    }
     if ((city && city[0]) || (state && state[0]) || (postal && postal[0])) {
         if (addr.n > 0u) sb_out_byte(&addr, '\n');
         if (city && city[0]) sb_out_cstr(&addr, city);
@@ -534,13 +557,15 @@ static inline void sb_contact_from_xml(const char *doc, const char *open_path, S
         char label[64];
         sb_xml_pick_label(body, close_start, label, sizeof(label));
         if (!label[0]) sb_copy_text(label, sizeof(label), "address");
+        char *po_box = sb_xml_text_in(body, close_start, "POBox");
+        char *extended = sb_xml_text_in(body, close_start, "ExtendedAddress");
         char *street = sb_xml_text_in(body, close_start, "Street");
         char *city = sb_xml_text_first(body, close_start, "Locality", "City");
         char *state = sb_xml_text_first(body, close_start, "Region", "State");
         char *postal = sb_xml_text_in(body, close_start, "PostalCode");
         char *country = sb_xml_text_in(body, close_start, "Country");
-        sb_add_address(c, label, street, city, state, postal, country);
-        free(street); free(city); free(state); free(postal); free(country);
+        sb_add_address(c, label, po_box, extended, street, city, state, postal, country);
+        free(po_box); free(extended); free(street); free(city); free(state); free(postal); free(country);
         cur = close_start;
     }
 

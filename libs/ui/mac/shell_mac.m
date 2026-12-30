@@ -1685,25 +1685,38 @@ static void install_focus_watch(MacShell *s) {
         if (!s->activating && s->window.isKeyWindow && app.processIdentifier == s->shown_over_pid) return;
         emit_panel_blur(s);
     }];
+}
+
+static void remove_global_mouse_mon(MacShell *s) {
+    if (s && s->global_mouse_mon) {
+        [NSEvent removeMonitor:s->global_mouse_mon];
+        s->global_mouse_mon = nil;
+    }
+}
+
+static void install_global_mouse_mon(MacShell *s) {
+    if (!s || s->headless || !s->is_panel || s->no_key || s->global_mouse_mon) return;
     NSEventMask click_mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
     s->global_mouse_mon = [NSEvent addGlobalMonitorForEventsMatchingMask:click_mask
                                                                  handler:^(NSEvent *ev) {
         if (!s->window || !s->visible || s->changing_policy || !s->window.isVisible) return;
-        if (ev && ev.windowNumber != 0 && [NSApp windowWithWindowNumber:ev.windowNumber] != nil) return;
-        NSPoint pt = [NSEvent mouseLocation];
-        if (NSPointInRect(pt, s->window.frame)) return;
-        for (NSWindow *w in [NSApp windows]) {
-            if (w != s->window && w.isVisible && NSPointInRect(pt, w.frame)) return;
+        if (ev && ev.windowNumber != 0) {
+            NSWindow *hit = [NSApp windowWithWindowNumber:ev.windowNumber];
+            if (hit && !hit.ignoresMouseEvents) return;
         }
+        NSPoint pt = [NSEvent mouseLocation];
+        if (!s->window.ignoresMouseEvents && NSPointInRect(pt, s->window.frame)) return;
+        for (NSWindow *w in [NSApp windows]) {
+            if (w != s->window && w.isVisible && !w.ignoresMouseEvents &&
+                w.alphaValue > 0.0 && NSPointInRect(pt, w.frame)) return;
+        }
+        s->drag_hovering = false;
         emit_panel_blur(s);
     }];
 }
 
 static void remove_focus_watch(MacShell *s) {
-    if (s->global_mouse_mon) {
-        [NSEvent removeMonitor:s->global_mouse_mon];
-        s->global_mouse_mon = nil;
-    }
+    remove_global_mouse_mon(s);
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     if (s->app_resign_obs) {
         [nc removeObserver:s->app_resign_obs];
@@ -1828,13 +1841,23 @@ static bool ui_drag_has_file_url(id<NSDraggingInfo> sender) {
     BORROW_SHELL(s, self.shellHandle);
     if (s) s->drag_hovering = false;
 }
+- (void)draggingEnded:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    BORROW_SHELL(s, self.shellHandle);
+    if (s) s->drag_hovering = false;
+}
 - (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
     bool has_fn = false;
     {
         BORROW_SHELL(s, self.shellHandle);
         if (s && s->drop_fn) has_fn = true;
     }
-    return (has_fn && ui_drag_has_file_url(sender)) ? YES : NO;
+    bool ok = has_fn && ui_drag_has_file_url(sender);
+    if (!ok) {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s) s->drag_hovering = false;
+    }
+    return ok ? YES : NO;
 }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     UiFileDropFn fn = NULL;
@@ -2269,7 +2292,9 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     @autoreleasepool {
         if (!visible) {
             s->icon_ready_while_hidden = false;
+            s->drag_hovering = false;
             s->shown_over_pid = 0;
+            remove_global_mouse_mon(s);
             set_display_link_active(s, false);
             [s->window orderOut:nil];
             // Hiding a key panel while this app is active hands focus back to the app the user
@@ -2284,7 +2309,10 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
         } else {
             focus_window(s);
         }
-        if (visible) [s->frost_view applyBlurRadius];
+        if (visible) {
+            install_global_mouse_mon(s);
+            [s->frost_view applyBlurRadius];
+        }
         if (visible && !was_visible && s->icon_ready_while_hidden) {
             s->icon_ready_while_hidden = false;
             inbox_push(s, (HostEvent){ .kind = 1u, .mods = 0, .a = 0, .b = 0, .t_ns = shell_now_ns(s) });
@@ -4004,9 +4032,11 @@ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) {
     if (!s) return 0u;
     atomic_store_explicit(&s->visible, false, memory_order_release);
     s->icon_ready_while_hidden = false;
+    s->drag_hovering = false;
     s->shown_over_pid = 0;
     if (s->headless || !s->window) return 1u;
     @autoreleasepool {
+        remove_global_mouse_mon(s);
         set_display_link_active(s, false);
         [s->window orderOut:nil];
         NSRunningApplication *target = target_pid > 0

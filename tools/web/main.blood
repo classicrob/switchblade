@@ -74,15 +74,20 @@ layer PageClipboard: switchblade.Clipboard needs { Browser } {
     fn write_image(_host: switchblade.HostHandle, _path: str) -> bool { false }
     fn write_file(_host: switchblade.HostHandle, _path: str) -> bool { false }
     fn sync(_host: switchblade.HostHandle) {}
+    fn set_watch(_host: switchblade.HostHandle, _enabled: bool) {}
     fn read_paste_line(_host: switchblade.HostHandle) -> str { "" }
     fn read_paste_text(_host: switchblade.HostHandle) -> str { "" }
     fn read_context(_host: switchblade.HostHandle) -> str { "" }
+    fn read_context_checked(_host: switchblade.HostHandle) -> (str, bool) { ("", false) }
     fn read_script(_host: switchblade.HostHandle) -> str { "" }
     fn read_rich(_host: switchblade.HostHandle, _fmt: switchblade.ClipRichFormat) -> str { "" }
     fn poll_text(_host: switchblade.HostHandle, mut _buf: [u8]) -> Option<str> { .None }
     fn poll_image_raw(_host: switchblade.HostHandle, _home: str) -> Option<str> { .None }
+    fn read_paste_image(_host: switchblade.HostHandle, _home: str) -> Option<str> { .None }
+    fn read_dropped_files(_host: switchblade.HostHandle) -> str { "" }
     fn source(_host: switchblade.HostHandle) -> (str, str) { ("", "") }
     fn start_paste(_host: switchblade.HostHandle, _text: str, _cursor_back: u64) -> u64 { 0 }
+    fn start_paste_secret(_host: switchblade.HostHandle, _text: str) -> u64 { 0 }
     fn start_paste_rich(_host: switchblade.HostHandle, _text: str, _rtf: str, _html: str) -> u64 { 0 }
     fn start_paste_image(_host: switchblade.HostHandle, _path: str) -> u64 { 0 }
     fn start_paste_file(_host: switchblade.HostHandle, _path: str) -> u64 { 0 }
@@ -90,6 +95,7 @@ layer PageClipboard: switchblade.Clipboard needs { Browser } {
 
 layer PagePanel: switchblade.Panel needs { Browser } {
     fn set_visible(_host: switchblade.HostHandle, _visible: bool) {}
+    fn set_window_level(_host: switchblade.HostHandle, _level: ui.WindowLevel) -> bool { false }
     fn set_height(_host: switchblade.HostHandle, h_pt: u64, _sync_tx: bool) { Browser.height(h_pt.to_f32()) }
     fn poll(_host: switchblade.HostHandle, _wait_ms: u64, mut ev_buf: [ui.HostEvent]) -> u64 { Browser.poll(mut ev_buf).to_u64() }
     fn should_suppress_blur(_host: switchblade.HostHandle) -> bool { true }
@@ -113,10 +119,13 @@ layer PagePanel: switchblade.Panel needs { Browser } {
         if text.len == 0 { return 0.0 }
         Browser.measure(text, size_milli.to_u32(), weight.to_u32())
     }
+    fn a11y_update(_host: switchblade.HostHandle, _nodes: [ui.slab.A11yNode], _removed: [u64], _text_bytes: [u8]) -> bool { false }
     fn ime_cursor(_host: switchblade.HostHandle, _cursor: ui.ImeCursor) {}
     fn ime_text(_host: switchblade.HostHandle, _commit: bool, _marked_len: u32) -> str { "" }
     fn confetti_viewport(_host: switchblade.HostHandle) -> (f32, f32) { (switchblade.PANEL_W, switchblade.PANEL_H) }
     fn confetti_fire(_host: switchblade.HostHandle, _particles: [switchblade_host.ConfettiParticle], _uniforms: [switchblade_host.ConfettiUniforms]) -> bool { false }
+    fn upload_image(_host: switchblade.HostHandle, _id: u64, _rgba: [u8], _w: u64, _h: u64) -> u64 { 0 }
+    fn release_image(_host: switchblade.HostHandle, _id: u64) {}
     fn app_icon_path(_slug: str) -> str { "" }
 }
 
@@ -160,7 +169,7 @@ layer PageMachine: switchblade.System needs { Browser } {
     fn sysmon_read(_host: switchblade.HostHandle) -> str { "" }
     fn list_processes_raw(_host: switchblade.HostHandle) -> str { "" }
     fn kill_process(_host: switchblade.HostHandle, _pid: u32, _force: bool) -> bool { true }
-    fn storage_scan(_host: switchblade.HostHandle, _path: str) -> u64 { 0 }
+    fn storage_scan(_host: switchblade.HostHandle, _path: str, _refresh: bool) -> u64 { 0 }
     fn storage_read(_host: switchblade.HostHandle) -> str { "" }
     fn storage_trash(_host: switchblade.HostHandle, _records: str) -> u64 { 0 }
     fn uninstall_scan(_host: switchblade.HostHandle, _app_path: str) -> u64 { 0 }
@@ -180,9 +189,15 @@ layer NoProcess: std.sys.Process {
 
 layer PageSystem = { std.sys.Fs.Empty, std.sys.Env.Empty, PageRandom, std.sys.Stdio.Null, PageClock, NoProcess }
 
+/// The page has no files to preview.
+layer PageFilePreviews: switchblade.FilePreviews {
+    fn request(_host: switchblade.HostHandle, _seq: u64, _path: str, _want_text: bool) -> bool { false }
+    fn read(_host: switchblade.HostHandle) -> str { "" }
+}
+
 layer PageApp = {
     switchblade.Http.None, PageClipboard, switchblade.Windows.Demo, switchblade.Apps.Demo, switchblade.Store.None,
-    switchblade.Notify.None, PageText, switchblade.Shell.Demo, switchblade.Input.Demo, switchblade.Calendar.Demo,
+    switchblade.Notify.None, PageText, switchblade.Shell.Demo, PageFilePreviews, switchblade.Input.Demo, switchblade.Calendar.Demo,
     switchblade.Contacts.Demo, switchblade.Tabs.Demo, switchblade.Devices.Demo, PageMachine,
     switchblade.Lookup.Demo, switchblade.Extensions.Demo, switchblade.Updater.Demo, PagePanel, PageControl,
     switchblade.PluginEntropyLive,
@@ -488,7 +503,11 @@ priv fn scan_begin(mut s: Session) needs { Browser } {
 /// Feeds the next partial tally through the same parser the native scanner uses.
 priv fn scan_beat(mut s: Session) needs { Browser } {
     if s.scan_ms < 0.0 { return () }
-    if !(s.st.mode is switchblade.ViewMode.Storage) || s.st.storage.parents.len() > 0 {
+    if !(s.st.mode is switchblade.ViewMode.Storage) || s.st.storage.parents.len() > 0 || s.st.storage.background is .Some {
+        if s.st.storage.background is .Some {
+            s.st.storage.background = .None
+            s.st.storage.request = 0
+        }
         s.scan_ms = -1.0
         return ()
     }
