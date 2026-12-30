@@ -217,6 +217,8 @@ static NSString *fp_load(uint64_t seq, NSString *path, bool want_text) {
         return [NSString stringWithFormat:@"%llu\t%s\t0\t0\t0\t0\t0\t0\t0\t0\t\n", seq, why];
     }
     NSURL *url = [NSURL fileURLWithPath:path isDirectory:S_ISDIR(sb.st_mode)];
+    // A link to a folder lists and describes the folder, not the link.
+    if (S_ISDIR(sb.st_mode)) url = url.URLByResolvingSymlinksInPath;
     const char *status = "ok";
     uint32_t w = 0, h = 0;
     uint64_t ms = 0, count = 0;

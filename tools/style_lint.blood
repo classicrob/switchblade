@@ -3,7 +3,7 @@ namespace sb_style_lint
 
 priv const MAX_LINES: u64 = 800
 
-priv const LIVE_SERVICES: [str; 20] = [
+priv const LIVE_SERVICES: [str; 21] = [
     "Http.Live",
     "Clipboard.Live",
     "Windows.Live",
